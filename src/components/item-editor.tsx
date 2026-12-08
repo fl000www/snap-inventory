@@ -10,8 +10,9 @@ import { Label } from "@/components/ui/label";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import { money } from "@/lib/format";
-import { deleteItem, getPhotoBlob, mergeItems, reanalyzePhoto, splitPhoto, updateItem, useStore } from "@/lib/store";
-import { CATEGORIES, itemPhotoIds, type Item } from "@/lib/types";
+import { deleteItem, getPhotoBlob, reanalyzePhoto, splitPhoto, updateItem, useStore } from "@/lib/store";
+import { mergeItemsSafe } from "@/lib/disposition";
+import { CATEGORIES, itemDisposition, itemPhotoIds, type Disposition, type Item } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { ConfirmDialog, Thumb } from "./shared";
 
@@ -87,10 +88,13 @@ function EditorBody({ item, onClose }: { item: Item; onClose: () => void }) {
   const [used, setUsed] = useState(item.usedValue != null ? String(item.usedValue) : "");
   const [orig, setOrig] = useState(item.newValue != null ? String(item.newValue) : "");
   const [roomId, setRoomId] = useState(item.roomId ?? "");
+  const [disposition, setDispositionState] = useState<Disposition>(itemDisposition(item));
 
   const save = async () => {
+    // Disposition is only written when the user changed it here (no rewrite of old items otherwise).
+    const dispPatch = disposition !== itemDisposition(item) ? { disposition } : {};
     if (busy) {
-      await updateItem(item.id, { roomId: roomId || null });
+      await updateItem(item.id, { roomId: roomId || null, ...dispPatch });
     } else {
       await updateItem(item.id, {
         name: name.trim() || "Unnamed item",
@@ -100,6 +104,7 @@ function EditorBody({ item, onClose }: { item: Item; onClose: () => void }) {
         usedValue: used.trim() ? toNum(used) : null,
         newValue: orig.trim() ? toNum(orig) : null,
         roomId: roomId || null,
+        ...dispPatch,
         edited: true,
         userEdited: true,
         status: item.status === "error" ? "done" : item.status,
@@ -240,6 +245,32 @@ function EditorBody({ item, onClose }: { item: Item; onClose: () => void }) {
           </select>
         </div>
 
+        <div className="grid gap-1.5">
+          <Label>Status</Label>
+          <div className="grid grid-cols-2 gap-1 rounded-xl bg-muted p-1" role="radiogroup" aria-label="Status" data-testid="disposition-control">
+            {(["disposed", "saved"] as Disposition[]).map((d) => (
+              <button
+                key={d}
+                type="button"
+                role="radio"
+                aria-checked={disposition === d}
+                data-testid={`disposition-${d}`}
+                onClick={() => setDispositionState(d)}
+                className={cn(
+                  "h-11 rounded-lg text-sm font-semibold transition",
+                  disposition === d
+                    ? d === "saved"
+                      ? "bg-emerald-600 text-white shadow"
+                      : "bg-background text-foreground shadow"
+                    : "text-muted-foreground",
+                )}
+              >
+                {d === "saved" ? "Saved by client" : "Disposed"}
+              </button>
+            ))}
+          </div>
+        </div>
+
         {mergeOptions.length > 0 && (
           <div className="grid gap-1.5">
             <Label htmlFor="item-merge">Same item as another line?</Label>
@@ -266,7 +297,7 @@ function EditorBody({ item, onClose }: { item: Item; onClose: () => void }) {
                 disabled={!mergeTarget}
                 data-testid="merge-into"
                 onClick={async () => {
-                  await mergeItems(mergeTarget, [item.id]);
+                  await mergeItemsSafe(mergeTarget, [item.id], { interactive: true });
                   toast.success("Merged — photos moved to that item");
                   onClose();
                 }}

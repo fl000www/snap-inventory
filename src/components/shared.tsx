@@ -15,7 +15,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { lineUsed, money, todayIso, totals } from "@/lib/format";
 import { createJob, createRoom, ensureJob, retryItem, selectRoom, updateJob, useStore } from "@/lib/store";
-import { itemPhotoIds, type Item, type Job } from "@/lib/types";
+import { itemDisposition, itemPhotoIds, type Item, type Job } from "@/lib/types";
+import { setDisposition } from "@/lib/disposition";
 import { cn } from "@/lib/utils";
 
 export function useCurrentJob() {
@@ -101,6 +102,7 @@ export function ItemRow({
         </span>
       )}
       <Thumb photoId={item.photoId} count={itemPhotoIds(item).length} />
+
       <div className="min-w-0 flex-1">
         {busy ? (
           <>
@@ -159,6 +161,7 @@ export function ItemRow({
       ) : item.status === "done" && priced ? (
         <p className="shrink-0 text-right text-base font-semibold tabular-nums">{money(lineUsed(item))}</p>
       ) : null}
+      {!selecting && item.status !== "error" && <DispositionBadge item={item} />}
     </div>
   );
 }
@@ -400,5 +403,36 @@ export function NewRoomDialog({
         </form>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Green "Saved" badge on items the client kept. Tapping it switches Saved / Disposed (except in Select mode). */
+export function DispositionBadge({ item, interactive = true }: { item: Item; interactive?: boolean }) {
+  const saved = itemDisposition(item) === "saved";
+  if (!interactive) {
+    return saved ? (
+      <span className="shrink-0 rounded-full bg-emerald-600 px-2 py-0.5 text-xs font-semibold text-white" data-testid="saved-badge">
+        Saved
+      </span>
+    ) : null;
+  }
+  return (
+    <button
+      type="button"
+      data-testid="disposition-badge"
+      data-disposition={saved ? "saved" : "disposed"}
+      aria-label={saved ? "Saved by client — tap to mark disposed" : "Disposed — tap to mark saved by client"}
+      onClick={(e) => {
+        e.stopPropagation();
+        setDisposition([item.id], saved ? "disposed" : "saved");
+      }}
+      onKeyDown={(e) => e.stopPropagation()}
+      className={cn(
+        "shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold",
+        saved ? "bg-emerald-600 text-white" : "border border-muted-foreground/30 text-muted-foreground",
+      )}
+    >
+      {saved ? "Saved" : "Disposed"}
+    </button>
   );
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { lineNew, lineUsed, money, prettyDate, slug, totals } from "./format";
-import { itemPhotoIds, type Item, type Job, type Room } from "./types";
+import { DISPOSITION_LABEL, itemDisposition, itemPhotoIds, type Disposition, type Item, type Job, type Room } from "./types";
 
 export interface ReportData {
   job: Job;
@@ -55,7 +55,18 @@ const HEADERS = [
 ];
 
 function headers(data: ReportData) {
-  return pricesOn(data) ? HEADERS : HEADERS.slice(0, 5);
+  const base = pricesOn(data) ? HEADERS : HEADERS.slice(0, 5);
+  return [...base, "Status"];
+}
+
+function statusLabel(i: Item) {
+  return DISPOSITION_LABEL[itemDisposition(i)];
+}
+
+function dispositionTotals(items: Item[], d: Disposition) {
+  const list = items.filter((i) => i.status === "done" && itemDisposition(i) === d);
+  const t = totals(list);
+  return { lines: list.length, units: t.count, used: t.used, original: t.original };
 }
 
 function rows(data: ReportData) {
@@ -68,13 +79,24 @@ function rows(data: ReportData) {
       i.category,
       i.quantity,
       ...(priced ? [i.usedValue ?? 0, lineUsed(i), i.newValue ?? 0, lineNew(i)] : []),
+      statusLabel(i),
     ]),
   );
 }
 
+function dispositionRows(data: ReportData): (string | number)[][] {
+  const priced = pricesOn(data);
+  const done = data.items.filter((i) => i.status === "done");
+  return (["disposed", "saved"] as Disposition[]).map((d) => {
+    const t = dispositionTotals(done, d);
+    const label = d === "disposed" ? "TOTAL DISPOSED" : "TOTAL SAVED BY CLIENT";
+    return priced ? [label, "", "", "", t.units, "", t.used, "", t.original, `${t.lines} lines`] : [label, "", "", "", t.units, `${t.lines} lines`];
+  });
+}
+
 function totalRow(data: ReportData) {
   const t = totals(data.items);
-  return pricesOn(data) ? ["TOTAL", "", "", "", t.count, "", t.used, "", t.original] : ["TOTAL", "", "", "", t.count];
+  return pricesOn(data) ? ["GRAND TOTAL", "", "", "", t.count, "", t.used, "", t.original, ""] : ["GRAND TOTAL", "", "", "", t.count, ""];
 }
 
 function csvCell(v: string | number) {
@@ -83,7 +105,7 @@ function csvCell(v: string | number) {
 }
 
 export function buildCsv(data: ReportData) {
-  const lines = [headers(data), ...rows(data), totalRow(data)];
+  const lines = [headers(data), ...rows(data), totalRow(data), ...dispositionRows(data)];
   return "\uFEFF" + lines.map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
 }
 
@@ -103,9 +125,10 @@ export async function exportXlsx(data: ReportData) {
     headers(data),
     ...rows(data),
     totalRow(data),
+    ...dispositionRows(data),
   ];
   const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws["!cols"] = (priced ? [16, 28, 50, 18, 6, 14, 14, 14, 14] : [16, 28, 50, 18, 6]).map((wch) => ({ wch }));
+  ws["!cols"] = [...(priced ? [16, 28, 50, 18, 6, 14, 14, 14, 14] : [16, 28, 50, 18, 6]), 16].map((wch) => ({ wch }));
   const firstData = 7;
   const last = aoa.length;
   for (let r = firstData; r <= (priced ? last : 0); r++) {
@@ -177,11 +200,45 @@ export async function buildPdf(data: ReportData) {
     styles: { fontSize: 10, halign: "center" },
   });
 
-  const groups = groupByRoom(data);
+  const roomGroups = groupByRoom(data);
+  const doneAll = data.items.filter((i) => i.status === "done");
+  const anySaved = doneAll.some((i) => itemDisposition(i) === "saved");
+  // With saved items, the report is split into "Disposed" and "Saved by client" sections.
+  const sections: { label: string | null; disposition: Disposition | null; groups: Group[] }[] = anySaved
+    ? (["disposed", "saved"] as Disposition[])
+        .map((d) => ({
+          label: DISPOSITION_LABEL[d],
+          disposition: d as Disposition | null,
+          groups: roomGroups.map((g) => ({ ...g, items: g.items.filter((i) => itemDisposition(i) === d) })).filter((g) => g.items.length),
+        }))
+        .filter((sec) => sec.groups.length)
+    : [{ label: null, disposition: null, groups: roomGroups }];
   const THUMB = 46;
   const nameCells = new WeakMap<object, { lines: string[]; nameLines: number; categoryLines: number }>();
 
-  for (const g of groups) {
+  for (const sec of sections) {
+  if (sec.label) {
+    const lastY0 = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
+    let y0 = lastY0 + 36;
+    if (y0 > doc.internal.pageSize.getHeight() - 220) {
+      doc.addPage();
+      y0 = 56;
+    }
+    const dt = dispositionTotals(doneAll, sec.disposition!);
+    doc.setFillColor(...(sec.disposition === "saved" ? ([22, 120, 70] as [number, number, number]) : ([70, 70, 70] as [number, number, number])));
+    doc.rect(margin, y0 - 16, pageW - margin * 2, 24, "F");
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(13);
+    doc.setTextColor(255);
+    doc.text(sec.label, margin + 8, y0);
+    doc.setFontSize(9.5);
+    const secInfo = `${dt.lines} line${dt.lines === 1 ? "" : "s"} · ${dt.units} unit${dt.units === 1 ? "" : "s"}` + (priced ? ` · ${money(dt.used, true)} used · ${money(dt.original, true)} original` : "");
+    doc.text(secInfo, pageW - margin - 8, y0, { align: "right" });
+    doc.setTextColor(20);
+    // Push the next room heading below the section bar.
+    autoTable(doc, { startY: y0 + 8, body: [], theme: "plain", margin: { left: margin, right: margin } });
+  }
+  for (const g of sec.groups) {
     const lastY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
     const used = g.items.reduce((s, i) => s + lineUsed(i), 0);
     const orig = g.items.reduce((s, i) => s + lineNew(i), 0);
@@ -207,17 +264,18 @@ export async function buildPdf(data: ReportData) {
       rowPageBreak: "avoid",
       showFoot: "lastPage",
       margin: { left: margin, right: margin, top: 40 },
-      head: [priced ? ["Photo", "Item", "Qty", "Used / unit", "Used total", "Orig. / unit", "Orig. total"] : ["Photo", "Item", "Qty"]],
+      head: [priced ? ["Photo", "Item", "Qty", "Used / unit", "Used total", "Orig. / unit", "Orig. total", "Status"] : ["Photo", "Item", "Qty", "Status"]],
       body: g.items.map((i) => [
         "",
         `${i.name}\n${i.description}${i.category ? `\n${i.category}` : ""}${itemPhotoIds(i).length > 1 ? `\n${itemPhotoIds(i).length} photos` : ""}`,
         String(i.quantity),
         ...(priced ? [money(i.usedValue, true), money(lineUsed(i), true), money(i.newValue, true), money(lineNew(i), true)] : []),
+        itemDisposition(i) === "saved" ? "Saved by client" : "Disposed",
       ]),
       foot: [
         priced
-          ? ["", "Room total", String(g.items.reduce((s, i) => s + i.quantity, 0)), "", money(used, true), "", money(orig, true)]
-          : ["", "Room total", String(g.items.reduce((s, i) => s + i.quantity, 0))],
+          ? ["", "Room total", String(g.items.reduce((s, i) => s + i.quantity, 0)), "", money(used, true), "", money(orig, true), ""]
+          : ["", "Room total", String(g.items.reduce((s, i) => s + i.quantity, 0)), ""],
       ],
       headStyles: { fillColor: accent, fontSize: 9 },
       footStyles: { fillColor: [235, 235, 235], textColor: 20, fontStyle: "bold", fontSize: 9 },
@@ -225,11 +283,12 @@ export async function buildPdf(data: ReportData) {
       columnStyles: {
         0: { cellWidth: THUMB + 8, minCellHeight: THUMB + 8 },
         1: { cellWidth: "auto" },
-        2: { cellWidth: priced ? 30 : 40, halign: "center" },
-        3: { cellWidth: 58, halign: "right" },
-        4: { cellWidth: 62, halign: "right" },
-        5: { cellWidth: 58, halign: "right" },
-        6: { cellWidth: 62, halign: "right" },
+        2: { cellWidth: priced ? 28 : 40, halign: "center" },
+        3: { cellWidth: 54, halign: "right" },
+        4: { cellWidth: 56, halign: "right" },
+        5: { cellWidth: 54, halign: "right" },
+        6: { cellWidth: 56, halign: "right" },
+        [priced ? 7 : 3]: { cellWidth: priced ? 50 : 90, halign: "center", fontSize: priced ? 7.5 : 9 },
       },
       willDrawCell: (hook) => {
         if (hook.section !== "body" || hook.column.index !== 1) return;
@@ -287,12 +346,13 @@ export async function buildPdf(data: ReportData) {
       },
     });
   }
+  }
 
   const finalY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY;
   autoTable(doc, {
     startY: finalY + 24,
     theme: "plain",
-    margin: { left: pageW / 2, right: margin },
+    margin: { left: pageW * 0.42, right: margin },
     body: [
       ["Total units", String(t.count)],
       ...(priced
@@ -301,6 +361,14 @@ export async function buildPdf(data: ReportData) {
             ["Total est. original price", money(t.original, true)],
           ]
         : []),
+      ...(["disposed", "saved"] as Disposition[]).flatMap((d) => {
+        const dt = dispositionTotals(doneAll, d);
+        const label = d === "disposed" ? "Disposed" : "Saved by client";
+        return [
+          [`${label}: lines / units`, `${dt.lines} / ${dt.units}`],
+          ...(priced ? [[`${label}: est. used / original`, `${money(dt.used, true)} / ${money(dt.original, true)}`]] : []),
+        ];
+      }),
     ],
     styles: { fontSize: 11, fontStyle: "bold" },
     columnStyles: { 1: { halign: "right" } },

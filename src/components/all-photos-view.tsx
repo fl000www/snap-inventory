@@ -8,7 +8,7 @@ import { prettyDate, slug } from "@/lib/format";
 import { buildPhotosZip, canShareFiles, downloadBlob, galleryPhotos, photoFile, type GalleryPhoto } from "@/lib/photos";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
-import { PhotoViewer } from "./photos-gallery";
+import { caption, PhotoViewer, SavedBadge } from "./photos-gallery";
 
 interface Entry extends GalleryPhoto {
   jobId: string;
@@ -254,6 +254,7 @@ export function AllPhotosView() {
                     <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/75 to-transparent px-1.5 pt-4 pb-1 text-left text-[11px] font-medium text-white">
                       {p.number}
                     </span>
+                    {caption(p, false).saved && <SavedBadge />}
                   </button>
                 );
               })}

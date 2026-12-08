@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 import { getDb } from "./db";
 import { ANALYSIS_VERSION, loadBackups, loadRebuilds, pumpRebuilds } from "./rebuild";
+import { mergeItemsSafe } from "./disposition";
 import { prettyDate, todayIso } from "./format";
 import { blobToDataUrl, orderImportFiles, processImage } from "./image";
 import { loadAiSettings } from "./settings";
@@ -581,7 +582,7 @@ async function analyze(item: Item) {
         : undefined;
     if (sameAs) {
       // Another photo of an item already listed: attach it there instead of adding a line.
-      await mergeItems(sameAs.id, [current.id]);
+      await mergeItemsSafe(sameAs.id, [current.id]);
       return;
     }
     const lines = result.items.length

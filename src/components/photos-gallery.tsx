@@ -15,7 +15,7 @@ import {
   type GalleryPhoto,
 } from "@/lib/photos";
 import { getPhotoBlob, useStore } from "@/lib/store";
-import type { Item, Job, Room } from "@/lib/types";
+import { itemDisposition, type Item, type Job, type Room } from "@/lib/types";
 
 export function caption(p: GalleryPhoto, priced: boolean) {
   const names = p.items.map((i: Item) =>
@@ -26,7 +26,12 @@ export function caption(p: GalleryPhoto, priced: boolean) {
     priced && first?.status === "done" && (first.usedValue != null || first.newValue != null)
       ? `${money(first.usedValue)} used · ${money(first.newValue)} new`
       : null;
-  return { room: p.roomName ?? "No room", name: names.join(" + "), price };
+  return {
+    room: p.roomName ?? "No room",
+    name: names.join(" + "),
+    price,
+    saved: p.items.some((i: Item) => itemDisposition(i) === "saved"),
+  };
 }
 
 export function PhotosGallery({ job, rooms, items, onClose }: { job: Job; rooms: Room[]; items: Item[]; onClose: () => void }) {
@@ -146,6 +151,7 @@ export function PhotosGallery({ job, rooms, items, onClose }: { job: Job; rooms:
                     <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/75 to-transparent px-1.5 pt-4 pb-1 text-left text-[11px] font-medium text-white">
                       {p.number} · {c.name}
                     </span>
+                    {c.saved && <SavedBadge /> }
                   </button>
                 );
               })}
@@ -312,9 +318,28 @@ export function PhotoViewer({
         <p className="text-sm text-white/70">
           {p.number} · {c.room}
         </p>
-        <p className="text-lg font-semibold leading-tight">{c.name}</p>
+        <p className="text-lg font-semibold leading-tight">
+          {c.name}
+          {c.saved && (
+            <span className="ml-2 inline-block rounded-full bg-emerald-600 px-2 py-0.5 align-middle text-xs font-semibold text-white" data-testid="saved-badge">
+              Saved by client
+            </span>
+          )}
+        </p>
         {c.price && <p className="text-sm text-white/80 tabular-nums">{c.price}</p>}
       </div>
     </div>
+  );
+}
+
+/** Green "Saved" tag on a photo thumbnail whose item(s) the client kept. */
+export function SavedBadge() {
+  return (
+    <span
+      className="absolute right-1 bottom-6 rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white shadow"
+      data-testid="saved-badge"
+    >
+      Saved
+    </span>
   );
 }

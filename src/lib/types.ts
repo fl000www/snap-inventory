@@ -47,8 +47,22 @@ export interface Item {
   userEdited?: boolean;
   /** 2 = analyzed with the center-focus + same-item prompt (v2 of the app). Missing = older analysis. */
   analysisVersion?: number;
+  /** "saved" = kept by the client instead of thrown out. Missing = "disposed" (older items). */
+  disposition?: Disposition;
   createdAt: number;
 }
+
+export type Disposition = "disposed" | "saved";
+
+/** Read-time default: items saved before this field existed are Disposed. */
+export function itemDisposition(item: Pick<Item, "disposition">): Disposition {
+  return item.disposition === "saved" ? "saved" : "disposed";
+}
+
+export const DISPOSITION_LABEL: Record<Disposition, string> = {
+  disposed: "Disposed",
+  saved: "Saved by client",
+};
 
 export interface Photo {
   id: string;

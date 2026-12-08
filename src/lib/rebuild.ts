@@ -4,7 +4,7 @@ import { getDb } from "./db";
 import { loadAiSettings } from "./settings";
 import { blobToDataUrl } from "./image";
 import { getPhotoBlob, getState, setState } from "./store";
-import { itemPhotoIds, type AnalyzeResponse, type Backup, type Item, type MergeCandidate, type RebuildJob } from "./types";
+import { itemDisposition, itemPhotoIds, type AnalyzeResponse, type Backup, type Item, type MergeCandidate, type RebuildJob } from "./types";
 
 /** Analysis prompt version. 2 = center-subject focus + same-item matching. */
 export const ANALYSIS_VERSION = 2;
@@ -245,6 +245,9 @@ async function finishRebuild(r: RebuildJob) {
   const norm = (x: string) => x.trim().toLowerCase();
   const photoToOld = new Map<string, Item[]>();
   for (const o of oldJobItems) for (const p of itemPhotoIds(o)) photoToOld.set(p, [...(photoToOld.get(p) ?? []), o]);
+  // Disposition can be changed by the user while the rebuild runs: look it up on the live lines too.
+  const liveById = new Map(live.map((i) => [i.id, i]));
+  const isSavedNow = (o: Item) => itemDisposition(o) === "saved" || itemDisposition(liveById.get(o.id) ?? o) === "saved";
   const keptPhotos = new Set(final.flatMap((i) => itemPhotoIds(i)));
   for (const st of r.staged) {
     const stIds = itemPhotoIds(st);
@@ -266,6 +269,17 @@ async function finishRebuild(r: RebuildJob) {
       continue;
     }
     final.push({ ...st });
+  }
+
+  // 2b. Disposition (Disposed / Saved by client) is a user field: carry it over from the old lines
+  //     that held each photo. If any old line on those photos was Saved, the rebuilt line is Saved.
+  for (const f of final) {
+    if (keptIds.has(f.id)) continue;
+    const olds = new Map<string, Item>();
+    for (const p of itemPhotoIds(f)) for (const o of photoToOld.get(p) ?? []) olds.set(o.id, o);
+    const saved = [...olds.values()].some(isSavedNow);
+    if (saved) f.disposition = "saved";
+    else if (f.disposition !== undefined) delete f.disposition;
   }
 
   // 3. Safety net: every photo in the job is attached to some item.
@@ -321,6 +335,18 @@ export async function undoReanalyze(backupId: string) {
     return ids.length ? ids.some((p) => !snapPhotoIds.has(p)) : i.createdAt > backup.createdAt;
   });
   const restored = snap.map((i) => ({ ...i, photoIds: itemPhotoIds(i) }));
+  // Disposition (Disposed / Saved by client) is a user field set after the snapshot too: if the live
+  // line with the same id is Saved, or any live line sharing a photo is Saved, the restored line stays Saved.
+  const liveById2 = new Map(live.map((i) => [i.id, i]));
+  const liveSavedPhotos = new Set(live.filter((i) => itemDisposition(i) === "saved").flatMap((i) => itemPhotoIds(i)));
+  for (const r2 of restored) {
+    const same = liveById2.get(r2.id);
+    const savedNow =
+      itemDisposition(r2) === "saved" ||
+      (same && itemDisposition(same) === "saved") ||
+      itemPhotoIds(r2).some((p) => liveSavedPhotos.has(p));
+    if (savedNow) r2.disposition = "saved";
+  }
 
   const tx = db.transaction(["items", "backups", "rebuilds"], "readwrite");
   const store = tx.objectStore("items");

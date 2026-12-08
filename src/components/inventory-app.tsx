@@ -15,6 +15,8 @@ import { useCurrentJob } from "./shared";
 
 type Tab = "shoot" | "list" | "photos" | "jobs";
 
+import { MergeDispositionDialog } from "./merge-disposition-dialog";
+
 export function InventoryApp() {
   const ready = useStore((s) => s.ready);
   const online = useStore((s) => s.online);
@@ -103,6 +105,7 @@ export function InventoryApp() {
       </nav>
 
       <ItemEditor itemId={editing} onClose={() => setEditing(null)} />
+      <MergeDispositionDialog />
       <SettingsSheet open={settings} onOpenChange={setSettings} />
     </div>
   );

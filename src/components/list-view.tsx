@@ -29,13 +29,14 @@ import {
 import { exportCsv, exportPdf, exportXlsx } from "@/lib/export";
 import { lineNew, lineUsed, money, prettyDate } from "@/lib/format";
 import { Switch } from "@/components/ui/switch";
-import { addManualItem, clearJobPrices, deleteRoom, mergeItems, renameRoom, setIncludePrices, useStore } from "@/lib/store";
-import type { Item } from "@/lib/types";
+import { addManualItem, clearJobPrices, deleteRoom, renameRoom, setIncludePrices, useStore } from "@/lib/store";
+import { itemDisposition, type Disposition, type Item } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { ImportPhotosButton } from "./import-button";
 import { PhotosGallery } from "./photos-gallery";
 import { ReanalyzeConfirm, ReanalyzePanel } from "./reanalyze-panel";
 import { startReanalyzeJob } from "@/lib/rebuild";
+import { mergeItemsSafe, setDisposition } from "@/lib/disposition";
 import { BatchProgress, ConfirmDialog, ItemRow, JobFormDialog, NewRoomDialog, TotalsStrip, useCurrentJob } from "./shared";
 
 type Filter = "all" | "none" | string;
@@ -54,14 +55,20 @@ export function ListView({ onEdit, onShoot }: { onEdit: (id: string) => void; on
   const [selected, setSelected] = useState<string[]>([]);
   const [confirmMerge, setConfirmMerge] = useState(false);
   const [confirmReanalyze, setConfirmReanalyze] = useState(false);
+  const [dispFilter, setDispFilter] = useState<"all" | Disposition>("all");
   const rebuildRunning = useStore((s) => s.rebuilds.some((r) => r.jobId === job?.id));
 
+  const dispCounts = useMemo(() => {
+    const saved = items.filter((i) => itemDisposition(i) === "saved").length;
+    return { all: items.length, saved, disposed: items.length - saved };
+  }, [items]);
   const groups = useMemo(() => {
-    const g = rooms.map((r) => ({ id: r.id as string | null, name: r.name, items: items.filter((i) => i.roomId === r.id) }));
-    const none = items.filter((i) => !i.roomId || !rooms.some((r) => r.id === i.roomId));
+    const shown = dispFilter === "all" ? items : items.filter((i) => itemDisposition(i) === dispFilter);
+    const g = rooms.map((r) => ({ id: r.id as string | null, name: r.name, items: shown.filter((i) => i.roomId === r.id) }));
+    const none = shown.filter((i) => !i.roomId || !rooms.some((r) => r.id === i.roomId));
     g.push({ id: null, name: rooms.length ? "No room" : "All items", items: none });
     return g.filter((x) => (filter === "all" ? x.items.length || x.id : filter === "none" ? x.id === null : x.id === filter));
-  }, [rooms, items, filter]);
+  }, [rooms, items, filter, dispFilter]);
 
   if (!job) {
     return (
@@ -235,13 +242,63 @@ export function ListView({ onEdit, onShoot }: { onEdit: (id: string) => void; on
             <X className="size-5" />
           </Button>
           <p className="flex-1 text-sm">
-            {selected.length < 2 ? "Tap the lines that are the same item" : `${selected.length} selected`}
+            {selected.length === 0 ? "Tap lines to select them" : `${selected.length} selected`}
           </p>
           <Button className="h-11 text-base" disabled={selected.length < 2} onClick={() => setConfirmMerge(true)} data-testid="merge-selected">
             <Merge className="size-4" /> Merge
           </Button>
         </div>
       )}
+      {selecting && (
+        <div className="grid grid-cols-2 gap-2" data-testid="bulk-disposition">
+          <Button
+            variant="outline"
+            className="h-11 border-emerald-600 text-base text-emerald-700 dark:text-emerald-400"
+            disabled={!selected.length}
+            data-testid="bulk-mark-saved"
+            onClick={async () => {
+              const n = await setDisposition(selected, "saved");
+              toast.success(`${n} marked Saved by client`);
+              exitSelect();
+            }}
+          >
+            Mark as saved
+          </Button>
+          <Button
+            variant="outline"
+            className="h-11 text-base"
+            disabled={!selected.length}
+            data-testid="bulk-mark-disposed"
+            onClick={async () => {
+              const n = await setDisposition(selected, "disposed");
+              toast.success(`${n} marked Disposed`);
+              exitSelect();
+            }}
+          >
+            Mark as disposed
+          </Button>
+        </div>
+      )}
+
+      <div className="flex gap-1 rounded-xl bg-muted p-1" role="tablist" aria-label="Filter by status" data-testid="disposition-filter">
+        {(["all", "disposed", "saved"] as const).map((d) => (
+          <button
+            key={d}
+            type="button"
+            role="tab"
+            aria-selected={dispFilter === d}
+            data-testid={`disposition-filter-${d}`}
+            onClick={() => setDispFilter(d)}
+            className={cn(
+              "h-10 flex-1 rounded-lg px-2 text-sm font-semibold transition",
+              dispFilter === d ? "bg-background text-foreground shadow" : "text-muted-foreground",
+            )}
+          >
+            {d === "all" ? "All" : d === "saved" ? "Saved by client" : "Disposed"}{" "}
+            <span className="tabular-nums opacity-70">({dispCounts[d]})</span>
+          </button>
+        ))}
+      </div>
 
       {groups.map((g) => (
         <RoomSection
@@ -290,7 +347,7 @@ export function ListView({ onEdit, onShoot }: { onEdit: (id: string) => void; on
         confirmLabel="Merge"
         onConfirm={async () => {
           if (!mergeTarget) return;
-          await mergeItems(mergeTarget.id, selected);
+          await mergeItemsSafe(mergeTarget.id, selected, { interactive: true });
           toast.success("Merged into one item");
           exitSelect();
         }}
