@@ -1,0 +1,305 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import { AlertTriangle, ImageOff, Loader2, Plus, RotateCw, WifiOff } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { lineUsed, money, todayIso, totals } from "@/lib/format";
+import { createJob, createRoom, ensureJob, retryItem, selectRoom, updateJob, useStore } from "@/lib/store";
+import type { Item, Job } from "@/lib/types";
+import { cn } from "@/lib/utils";
+
+export function useCurrentJob() {
+  const jobs = useStore((s) => s.jobs);
+  const currentJobId = useStore((s) => s.currentJobId);
+  const allRooms = useStore((s) => s.rooms);
+  const allItems = useStore((s) => s.items);
+  const job = jobs.find((j) => j.id === currentJobId) ?? null;
+  const rooms = useMemo(() => allRooms.filter((r) => r.jobId === currentJobId), [allRooms, currentJobId]);
+  const items = useMemo(() => allItems.filter((i) => i.jobId === currentJobId), [allItems, currentJobId]);
+  const sums = useMemo(() => totals(items), [items]);
+  const pending = items.filter((i) => i.status === "pending" || i.status === "analyzing").length;
+  return { job, rooms, items, totals: sums, pending };
+}
+
+export function Thumb({ photoId, className }: { photoId: string | null; className?: string }) {
+  const src = useStore((s) => (photoId ? s.thumbs[photoId] : undefined));
+  return (
+    <div className={cn("relative shrink-0 overflow-hidden rounded-lg bg-muted", className ?? "size-16")}>
+      {src ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={src} alt="" className="size-full object-cover" />
+      ) : (
+        <ImageOff className="absolute inset-0 m-auto size-6 text-muted-foreground" />
+      )}
+    </div>
+  );
+}
+
+export function ItemRow({ item, onOpen, roomName }: { item: Item; onOpen: () => void; roomName?: string }) {
+  const online = useStore((s) => s.online);
+  const busy = item.status === "pending" || item.status === "analyzing";
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onOpen}
+      onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onOpen()}
+      data-testid="item-row"
+      data-status={item.status}
+      className="flex min-h-20 w-full cursor-pointer items-center gap-3 rounded-2xl border bg-card p-2 pr-3 text-left transition active:scale-[0.99] active:bg-muted"
+    >
+      <Thumb photoId={item.photoId} />
+      <div className="min-w-0 flex-1">
+        {busy ? (
+          <>
+            <p className="flex items-center gap-2 font-medium">
+              {online ? (
+                <Loader2 className="size-4 animate-spin text-primary" />
+              ) : (
+                <WifiOff className="size-4 text-amber-500" />
+              )}
+              {online ? "Analyzing photo…" : "Waiting for connection"}
+            </p>
+            <p className="text-sm text-muted-foreground">
+              {online ? "Details will fill in automatically" : "Saved — will analyze when back online"}
+            </p>
+          </>
+        ) : item.status === "error" ? (
+          <>
+            <p className="flex items-center gap-2 font-medium text-destructive">
+              <AlertTriangle className="size-4" /> Couldn&apos;t analyze
+            </p>
+            <p className="line-clamp-1 text-sm text-muted-foreground">{item.error}</p>
+          </>
+        ) : (
+          <>
+            <p className="truncate font-semibold leading-tight">{item.name}</p>
+            <p className="truncate text-sm text-muted-foreground">
+              {item.quantity} × {money(item.usedValue)}
+              <span className="mx-1">·</span>new {money(item.newValue)}
+              {roomName && (
+                <>
+                  <span className="mx-1">·</span>
+                  {roomName}
+                </>
+              )}
+            </p>
+          </>
+        )}
+      </div>
+      {item.status === "error" ? (
+        <Button
+          variant="outline"
+          className="h-12 px-4 text-base"
+          onClick={(e) => {
+            e.stopPropagation();
+            retryItem(item.id);
+          }}
+        >
+          <RotateCw className="size-5" /> Retry
+        </Button>
+      ) : item.status === "done" ? (
+        <p className="shrink-0 text-right text-base font-semibold tabular-nums">{money(lineUsed(item))}</p>
+      ) : null}
+    </div>
+  );
+}
+
+export function Stat({ label, value, className }: { label: string; value: string; className?: string }) {
+  return (
+    <div className={cn("min-w-0 rounded-2xl bg-muted/60 px-3 py-2.5", className)}>
+      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
+      <p className="truncate text-lg font-bold tabular-nums" data-testid={`stat-${label.toLowerCase().replace(/\W+/g, "-")}`}>
+        {value}
+      </p>
+    </div>
+  );
+}
+
+export function TotalsStrip({ items }: { items: Item[] }) {
+  const t = totals(items);
+  return (
+    <div className="grid grid-cols-3 gap-2">
+      <Stat label="Units" value={String(t.count)} />
+      <Stat label="Used value" value={money(t.used)} />
+      <Stat label="Original" value={money(t.original)} />
+    </div>
+  );
+}
+
+export function ConfirmDialog({
+  open,
+  onOpenChange,
+  title,
+  description,
+  confirmLabel,
+  onConfirm,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  title: string;
+  description: string;
+  confirmLabel: string;
+  onConfirm: () => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-sm">
+        <DialogHeader>
+          <DialogTitle className="text-lg">{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter className="gap-2">
+          <Button variant="outline" className="h-12 text-base" onClick={() => onOpenChange(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="destructive"
+            className="h-12 text-base"
+            onClick={() => {
+              onConfirm();
+              onOpenChange(false);
+            }}
+          >
+            {confirmLabel}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function JobFormDialog({
+  open,
+  onOpenChange,
+  job,
+  onSaved,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  job?: Job | null;
+  onSaved?: (job: Job) => void;
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-md">
+        {open && <JobForm job={job} onDone={(j) => (onOpenChange(false), j && onSaved?.(j))} />}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function JobForm({ job, onDone }: { job?: Job | null; onDone: (j?: Job) => void }) {
+  const [name, setName] = useState(job?.name ?? "");
+  const [address, setAddress] = useState(job?.address ?? "");
+  const [date, setDate] = useState(job?.date ?? todayIso());
+  return (
+    <form
+      className="grid gap-4"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (job) {
+          await updateJob(job.id, { name: name.trim() || job.name, address: address.trim(), date });
+          onDone(job);
+        } else {
+          onDone(await createJob({ name, address, date }));
+        }
+      }}
+    >
+      <DialogHeader>
+        <DialogTitle className="text-lg">{job ? "Edit job" : "New job"}</DialogTitle>
+        <DialogDescription>All fields are optional — you can fill them in later.</DialogDescription>
+      </DialogHeader>
+      <div className="grid gap-2">
+        <Label htmlFor="job-name">Job name</Label>
+        <Input id="job-name" className="h-12" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Smith residence" />
+      </div>
+      <div className="grid gap-2">
+        <Label htmlFor="job-address">Address</Label>
+        <Input id="job-address" className="h-12" value={address} onChange={(e) => setAddress(e.target.value)} placeholder="123 Main St, Hamilton ON" autoComplete="street-address" />
+      </div>
+      <div className="grid gap-2">
+        <Label htmlFor="job-date">Date</Label>
+        <Input id="job-date" type="date" className="h-12" value={date} onChange={(e) => setDate(e.target.value)} />
+      </div>
+      <DialogFooter>
+        <Button type="submit" className="h-12 w-full text-base">
+          {job ? "Save" : "Create job"}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}
+
+export function NewRoomDialog({
+  open,
+  onOpenChange,
+  jobId,
+  select = true,
+}: {
+  open: boolean;
+  onOpenChange: (o: boolean) => void;
+  jobId: string | null;
+  select?: boolean;
+}) {
+  const [name, setName] = useState("");
+  const rooms = useStore((s) => s.rooms);
+  const existing = new Set(rooms.filter((r) => r.jobId === jobId).map((r) => r.name.toLowerCase()));
+  const suggestions = [
+    "Basement",
+    "Kitchen",
+    "Living room",
+    "Dining room",
+    "Bedroom",
+    "Bathroom",
+    "Laundry",
+    "Office",
+    "Garage",
+    "Attic",
+  ].filter((s) => !existing.has(s.toLowerCase()));
+  const save = async (value: string) => {
+    if (!value.trim()) return;
+    const room = await createRoom(jobId ?? (await ensureJob()).id, value);
+    if (select) selectRoom(room.id);
+    setName("");
+    onOpenChange(false);
+  };
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-md">
+        <form
+          className="grid gap-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save(name);
+          }}
+        >
+          <DialogHeader>
+            <DialogTitle className="text-lg">Add room</DialogTitle>
+          </DialogHeader>
+          <div className="flex flex-wrap gap-2">
+            {suggestions.map((s) => (
+              <Button key={s} type="button" variant="outline" className="h-11 px-4 text-base" onClick={() => save(s)}>
+                {s}
+              </Button>
+            ))}
+          </div>
+          <Input className="h-12" value={name} onChange={(e) => setName(e.target.value)} placeholder="Or type a room name" />
+          <Button type="submit" className="h-12 text-base" disabled={!name.trim()}>
+            <Plus className="size-5" /> Add room
+          </Button>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
