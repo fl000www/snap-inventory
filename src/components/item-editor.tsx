@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Loader2, Minus, Plus, RotateCw, Sparkles, Trash2, X } from "lucide-react";
+import { Loader2, Merge, Minus, Plus, RotateCw, Sparkles, Split, Trash2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,9 +10,10 @@ import { Label } from "@/components/ui/label";
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
 import { money } from "@/lib/format";
-import { deleteItem, getPhotoBlob, reanalyzePhoto, updateItem, useStore } from "@/lib/store";
-import { CATEGORIES, type Item } from "@/lib/types";
-import { ConfirmDialog } from "./shared";
+import { deleteItem, getPhotoBlob, mergeItems, reanalyzePhoto, splitPhoto, updateItem, useStore } from "@/lib/store";
+import { CATEGORIES, itemPhotoIds, type Item } from "@/lib/types";
+import { cn } from "@/lib/utils";
+import { ConfirmDialog, Thumb } from "./shared";
 
 export function ItemEditor({ itemId, onClose }: { itemId: string | null; onClose: () => void }) {
   const item = useStore((s) => s.items.find((i) => i.id === itemId) ?? null);
@@ -69,7 +70,13 @@ function EditorBody({ item, onClose }: { item: Item; onClose: () => void }) {
   const rooms = useStore((s) => s.rooms);
   const siblings = useStore((s) => (item.photoId ? s.items.filter((i) => i.photoId === item.photoId).length : 1));
   const jobRooms = rooms.filter((r) => r.jobId === item.jobId);
-  const photo = usePhotoUrl(item.photoId);
+  const photoIds = itemPhotoIds(item);
+  const [photoIdx, setPhotoIdx] = useState(0);
+  const shownPhotoId = photoIds[Math.min(photoIdx, photoIds.length - 1)] ?? null;
+  const photo = usePhotoUrl(shownPhotoId);
+  const allItems = useStore((s) => s.items);
+  const mergeOptions = allItems.filter((i) => i.jobId === item.jobId && i.id !== item.id && i.status === "done");
+  const [mergeTarget, setMergeTarget] = useState<string>("");
   const busy = item.status === "pending" || item.status === "analyzing";
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -90,8 +97,8 @@ function EditorBody({ item, onClose }: { item: Item; onClose: () => void }) {
         description: description.trim(),
         category,
         quantity: Math.max(1, quantity),
-        usedValue: toNum(used),
-        newValue: toNum(orig),
+        usedValue: used.trim() ? toNum(used) : null,
+        newValue: orig.trim() ? toNum(orig) : null,
         roomId: roomId || null,
         edited: true,
         status: item.status === "error" ? "done" : item.status,
@@ -110,6 +117,37 @@ function EditorBody({ item, onClose }: { item: Item; onClose: () => void }) {
           <img src={photo} alt={item.name || "Captured photo"} className="mx-auto max-h-[34dvh] w-full object-contain" />
         </div>
       )}
+      {photoIds.length > 1 && (
+        <div className="flex items-center gap-2 border-b px-3 py-2" data-testid="item-photos">
+          <div className="flex flex-1 gap-2 overflow-x-auto [scrollbar-width:none]">
+            {photoIds.map((pid, k) => (
+              <button
+                key={pid}
+                type="button"
+                aria-label={`Photo ${k + 1} of ${photoIds.length}`}
+                onClick={() => setPhotoIdx(k)}
+                className={cn("shrink-0 rounded-lg ring-offset-2 ring-offset-background", k === photoIdx && "ring-2 ring-primary")}
+              >
+                <Thumb photoId={pid} className="size-12" />
+              </button>
+            ))}
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            className="h-11 shrink-0 text-sm"
+            disabled={busy || !shownPhotoId}
+            data-testid="split-photo"
+            onClick={async () => {
+              await splitPhoto(item.id, shownPhotoId!);
+              toast.success("Photo moved to its own line — analyzing");
+              setPhotoIdx(0);
+            }}
+          >
+            <Split className="size-4" /> Split out
+          </Button>
+        </div>
+      )}
       <SheetHeader className={photo ? "px-5 pt-4 pb-0" : "px-5 pt-5 pr-16 pb-0"}>
         <SheetTitle className="flex items-center gap-2 text-xl">
           {busy ? "Analyzing…" : "Edit item"}
@@ -125,6 +163,8 @@ function EditorBody({ item, onClose }: { item: Item; onClose: () => void }) {
             ? "The AI is still working on this photo — fields will fill in automatically. You can set the room now."
             : siblings > 1
               ? `This photo produced ${siblings} lines. Values are per unit, in CAD.`
+              : photoIds.length > 1
+                ? `${photoIds.length} photos of this item. Values are per unit, in CAD.`
               : "Values are per unit, in CAD."}
         </SheetDescription>
       </SheetHeader>
@@ -198,6 +238,43 @@ function EditorBody({ item, onClose }: { item: Item; onClose: () => void }) {
             ))}
           </select>
         </div>
+
+        {mergeOptions.length > 0 && (
+          <div className="grid gap-1.5">
+            <Label htmlFor="item-merge">Same item as another line?</Label>
+            <div className="flex gap-2">
+              <select
+                id="item-merge"
+                value={mergeTarget}
+                onChange={(e) => setMergeTarget(e.target.value)}
+                className="h-12 min-w-0 flex-1 rounded-lg border bg-background px-3"
+                data-testid="merge-into-select"
+              >
+                <option value="">Merge into…</option>
+                {mergeOptions.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.name || "Unnamed item"}
+                    {itemPhotoIds(o).length > 1 ? ` (${itemPhotoIds(o).length} photos)` : ""}
+                  </option>
+                ))}
+              </select>
+              <Button
+                type="button"
+                variant="outline"
+                className="h-12 text-base"
+                disabled={!mergeTarget}
+                data-testid="merge-into"
+                onClick={async () => {
+                  await mergeItems(mergeTarget, [item.id]);
+                  toast.success("Merged — photos moved to that item");
+                  onClose();
+                }}
+              >
+                <Merge className="size-4" /> Merge
+              </Button>
+            </div>
+          </div>
+        )}
 
         <Button type="submit" className="h-14 text-lg">
           {busy && <Loader2 className="size-5 animate-spin" />} Save

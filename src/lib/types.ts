@@ -10,6 +10,8 @@ export interface Job {
   date: string;
   createdAt: number;
   updatedAt: number;
+  /** Show prices in the report and exports. Missing = true (older jobs). */
+  includePrices?: boolean;
 }
 
 export interface Room {
@@ -23,7 +25,12 @@ export interface Item {
   id: string;
   jobId: string;
   roomId: string | null;
+  /** Primary photo (always photoIds[0]). Kept for older data and the analysis queue. */
   photoId: string | null;
+  /** Every photo of this item, in order. Missing on records saved before v2 (use itemPhotoIds). */
+  photoIds?: string[];
+  /** Don't try to merge this item into another one when analyzing (split / re-analyze). */
+  skipMerge?: boolean;
   name: string;
   description: string;
   category: string;
@@ -78,6 +85,22 @@ export interface AnalyzedItem {
 
 export interface AnalyzeResponse {
   items: AnalyzedItem[];
+  /** Set when the photo shows an item already in the list (id of that item). */
+  sameAsId?: string | null;
   source: AiSource;
   model: string;
+}
+
+/** Every photo of an item, tolerant of records saved before photoIds existed. */
+export function itemPhotoIds(item: Pick<Item, "photoId" | "photoIds">): string[] {
+  if (Array.isArray(item.photoIds) && item.photoIds.length) return item.photoIds;
+  return item.photoId ? [item.photoId] : [];
+}
+
+export interface MergeCandidate {
+  id: string;
+  name: string;
+  description: string;
+  /** Small JPEG data URL of the candidate's main photo, when available. */
+  thumb?: string;
 }

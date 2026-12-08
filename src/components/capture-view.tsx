@@ -1,14 +1,14 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Camera, ChevronDown, ImagePlus, Plus } from "lucide-react";
+import { Camera, ChevronDown, Plus } from "lucide-react";
 import { toast } from "sonner";
-import { Button } from "@/components/ui/button";
 import { loadCameraMode } from "@/lib/settings";
 import { addPhoto, selectRoom, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { CameraOverlay } from "./camera-overlay";
-import { ItemRow, NewRoomDialog, TotalsStrip, useCurrentJob } from "./shared";
+import { ImportPhotosButton } from "./import-button";
+import { BatchProgress, ItemRow, NewRoomDialog, TotalsStrip, useCurrentJob, useIncludePrices } from "./shared";
 
 export function CaptureView({ onEdit, onOpenJobs }: { onEdit: (id: string) => void; onOpenJobs: () => void }) {
   const { job, rooms, items, pending } = useCurrentJob();
@@ -16,7 +16,7 @@ export function CaptureView({ onEdit, onOpenJobs }: { onEdit: (id: string) => vo
   const [cameraOpen, setCameraOpen] = useState(false);
   const [roomDialog, setRoomDialog] = useState(false);
   const nativeRef = useRef<HTMLInputElement>(null);
-  const galleryRef = useRef<HTMLInputElement>(null);
+  const priced = useIncludePrices(job?.id);
   const recent = items.slice(-15).reverse();
   const roomName = (id: string | null) => rooms.find((r) => r.id === id)?.name;
   const chipsRef = useRef<HTMLDivElement>(null);
@@ -104,9 +104,8 @@ export function CaptureView({ onEdit, onOpenJobs }: { onEdit: (id: string) => vo
         <p className="text-center text-sm text-muted-foreground">
           Snap photo after photo. AI lists each item, quantity and value for you.
         </p>
-        <Button variant="outline" className="h-12 px-5 text-base" onClick={() => galleryRef.current?.click()}>
-          <ImagePlus className="size-5" /> Add from photos
-        </Button>
+        <ImportPhotosButton label="Import from camera roll" testId="gallery-import" />
+        <BatchProgress />
         <input
           ref={nativeRef}
           type="file"
@@ -119,23 +118,12 @@ export function CaptureView({ onEdit, onOpenJobs }: { onEdit: (id: string) => vo
             e.target.value = "";
           }}
         />
-        <input
-          ref={galleryRef}
-          type="file"
-          accept="image/*"
-          multiple
-          className="hidden"
-          data-testid="gallery-input"
-          onChange={(e) => {
-            onFiles(e.target.files);
-            e.target.value = "";
-          }}
-        />
+
       </section>
 
       {items.length > 0 && (
         <section className="flex flex-col gap-3 pb-4">
-          <TotalsStrip items={items} />
+          <TotalsStrip items={items} includePrices={priced} />
           <div className="flex items-baseline justify-between">
             <h2 className="text-lg font-semibold">Recent</h2>
             {pending > 0 && <span className="text-sm text-muted-foreground">{pending} analyzing…</span>}

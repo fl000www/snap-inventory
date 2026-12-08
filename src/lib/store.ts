@@ -3,9 +3,9 @@
 import { useSyncExternalStore } from "react";
 import { getDb } from "./db";
 import { prettyDate, todayIso } from "./format";
-import { blobToDataUrl, processImage } from "./image";
+import { blobToDataUrl, orderImportFiles, processImage } from "./image";
 import { loadAiSettings } from "./settings";
-import type { AnalyzeResponse, Item, Job, Photo, Room } from "./types";
+import { itemPhotoIds, type AnalyzeResponse, type Item, type Job, type MergeCandidate, type Photo, type Room } from "./types";
 
 export interface State {
   ready: boolean;
@@ -16,6 +16,10 @@ export interface State {
   currentJobId: string | null;
   currentRoomId: string | null;
   online: boolean;
+  /** Photo import in progress (decoding/resizing files). */
+  importing: { done: number; total: number } | null;
+  /** Item ids of the latest import batch, to show "Analyzing 3 of 12". */
+  batch: string[];
 }
 
 const initial: State = {
@@ -27,6 +31,8 @@ const initial: State = {
   currentJobId: null,
   currentRoomId: null,
   online: true,
+  importing: null,
+  batch: [],
 };
 
 let state: State = initial;
@@ -83,7 +89,11 @@ export async function init() {
       item.status = "pending";
       await db.put("items", item);
     }
+    // Records from before photoIds existed (or if the DB upgrade could not run): normalize in memory.
+    if (!Array.isArray(item.photoIds)) item.photoIds = itemPhotoIds(item);
   }
+  // Ask the browser not to evict our data under storage pressure.
+  navigator.storage?.persist?.().catch(() => {});
 
   let current: { jobId: string | null; roomId: string | null } = { jobId: null, roomId: null };
   try {
@@ -220,16 +230,17 @@ export function selectRoom(id: string | null) {
 
 /* ---------------- Items & photos ---------------- */
 
-export async function addPhoto(source: Blob | HTMLCanvasElement) {
+export async function addPhoto(source: Blob | HTMLCanvasElement, opts: { createdAt?: number } = {}) {
   const job = await ensureJob();
   const processed = await processImage(source);
-  const now = Date.now();
+  const now = opts.createdAt ?? Date.now();
   const photo: Photo = { id: uid(), jobId: job.id, blob: processed.blob, thumb: processed.thumb, createdAt: now };
   const item: Item = {
     id: uid(),
     jobId: job.id,
     roomId: state.currentRoomId,
     photoId: photo.id,
+    photoIds: [photo.id],
     name: "",
     description: "",
     category: "Other",
@@ -266,6 +277,7 @@ export async function addManualItem(jobId: string, roomId: string | null) {
     jobId,
     roomId,
     photoId: null,
+    photoIds: [],
     name: "New item",
     description: "",
     category: "Other",
@@ -286,11 +298,13 @@ export async function deleteItem(id: string) {
   if (!item) return;
   const db = await getDb();
   await db.delete("items", id);
-  const photoStillUsed = item.photoId && state.items.some((i) => i.id !== id && i.photoId === item.photoId);
-  if (item.photoId && !photoStillUsed) await db.delete("photos", item.photoId);
+  const unused = itemPhotoIds(item).filter(
+    (pid) => !state.items.some((i) => i.id !== id && itemPhotoIds(i).includes(pid)),
+  );
+  for (const pid of unused) await db.delete("photos", pid);
   set((s) => {
     const thumbs = { ...s.thumbs };
-    if (item.photoId && !photoStillUsed) delete thumbs[item.photoId];
+    for (const pid of unused) delete thumbs[pid];
     return { items: s.items.filter((i) => i.id !== id), thumbs };
   });
 }
@@ -315,6 +329,7 @@ export async function reanalyzePhoto(photoId: string) {
   }
   set((s) => ({ items: s.items.filter((i) => !rest.some((r) => r.id === i.id)) }));
   await updateItem(keep.id, {
+    skipMerge: true,
     status: "pending",
     error: undefined,
     name: "",
@@ -325,6 +340,114 @@ export async function reanalyzePhoto(photoId: string) {
     edited: false,
   });
   pump();
+}
+
+/* ---------------- Merge / split / prices ---------------- */
+
+/** Attach the photos of `sourceIds` to `targetId` and remove the source lines. Nothing is deleted from photos. */
+export async function mergeItems(targetId: string, sourceIds: string[]) {
+  const target = state.items.find((i) => i.id === targetId);
+  const sources = sourceIds
+    .filter((id) => id !== targetId)
+    .map((id) => state.items.find((i) => i.id === id))
+    .filter((i): i is Item => !!i && i.jobId === target?.jobId);
+  if (!target || !sources.length) return;
+  const photoIds = [...itemPhotoIds(target)];
+  for (const src of sources) for (const pid of itemPhotoIds(src)) if (!photoIds.includes(pid)) photoIds.push(pid);
+  const next: Item = { ...target, photoIds, photoId: photoIds[0] ?? null };
+  const db = await getDb();
+  const tx = db.transaction("items", "readwrite");
+  await tx.store.put(next);
+  for (const src of sources) await tx.store.delete(src.id);
+  await tx.done;
+  const gone = new Set(sources.map((x) => x.id));
+  set((s) => ({ items: s.items.filter((i) => !gone.has(i.id)).map((i) => (i.id === next.id ? next : i)) }));
+  return next;
+}
+
+/** Move one photo out of a multi-photo item into its own new line, which is re-analyzed. */
+export async function splitPhoto(itemId: string, photoId: string) {
+  const item = state.items.find((i) => i.id === itemId);
+  if (!item) return;
+  const ids = itemPhotoIds(item);
+  if (ids.length < 2 || !ids.includes(photoId)) return;
+  const rest = ids.filter((p) => p !== photoId);
+  const updated: Item = { ...item, photoIds: rest, photoId: rest[0] };
+  const created: Item = {
+    ...item,
+    id: uid(),
+    photoId,
+    photoIds: [photoId],
+    name: "",
+    description: "",
+    usedValue: null,
+    newValue: null,
+    quantity: 1,
+    status: "pending",
+    error: undefined,
+    edited: false,
+    skipMerge: true,
+    createdAt: item.createdAt + 1,
+  };
+  const db = await getDb();
+  const tx = db.transaction("items", "readwrite");
+  await tx.store.put(updated);
+  await tx.store.put(created);
+  await tx.done;
+  set((s) => {
+    const items = s.items.map((i) => (i.id === updated.id ? updated : i));
+    items.splice(items.findIndex((i) => i.id === updated.id) + 1, 0, created);
+    return { items };
+  });
+  pump();
+  return created;
+}
+
+export async function setIncludePrices(jobId: string, include: boolean) {
+  await updateJob(jobId, { includePrices: include });
+}
+
+/** Blank every price in a job (after the user confirms). */
+export async function clearJobPrices(jobId: string) {
+  const changed = state.items
+    .filter((i) => i.jobId === jobId && (i.usedValue != null || i.newValue != null))
+    .map((i) => ({ ...i, usedValue: null, newValue: null }));
+  if (!changed.length) return 0;
+  const db = await getDb();
+  const tx = db.transaction("items", "readwrite");
+  for (const i of changed) await tx.store.put(i);
+  await tx.done;
+  const byId = new Map(changed.map((i) => [i.id, i]));
+  set((s) => ({ items: s.items.map((i) => byId.get(i.id) ?? i) }));
+  return changed.length;
+}
+
+/* ---------------- Import from camera roll ---------------- */
+
+export async function importPhotos(files: File[]) {
+  if (!files.length) return { added: 0, failed: [] as string[] };
+  const ordered = await orderImportFiles(files);
+  const failed: string[] = [];
+  const ids: string[] = [];
+  set({ importing: { done: 0, total: ordered.length }, batch: [] });
+  const base = Date.now();
+  try {
+    for (let n = 0; n < ordered.length; n++) {
+      const f = ordered[n];
+      try {
+        const item = await addPhoto(f, { createdAt: base + n });
+        ids.push(item.id);
+        set((s) => ({ batch: [...s.batch, item.id] }));
+      } catch (err) {
+        console.error("import failed", f.name, err);
+        failed.push(f.name || `photo ${n + 1}`);
+      }
+      set({ importing: { done: n + 1, total: ordered.length } });
+    }
+  } finally {
+    set({ importing: null });
+  }
+  return { added: ids.length, failed };
 }
 
 export async function deleteAllData() {
@@ -350,8 +473,14 @@ function pump() {
   while (active < CONCURRENCY) {
     if (!navigator.onLine) return;
     const now = Date.now();
+    const busyJobs = new Set(state.items.filter((i) => inflight.has(i.id)).map((i) => i.jobId));
     const next = state.items.find(
-      (i) => i.status === "pending" && i.photoId && !inflight.has(i.id) && (backoff.get(i.id) ?? 0) <= now,
+      (i) =>
+        i.status === "pending" &&
+        i.photoId &&
+        !inflight.has(i.id) &&
+        !busyJobs.has(i.jobId) &&
+        (backoff.get(i.id) ?? 0) <= now,
     );
     if (!next) return;
     active++;
@@ -366,7 +495,38 @@ function pump() {
   }
 }
 
-async function requestAnalysis(photoId: string): Promise<AnalyzeResponse> {
+const MAX_CANDIDATES = 6;
+const MAX_CANDIDATE_THUMBS = 3;
+
+/** Recent analyzed lines in the same job that a new photo could be another angle of. */
+function mergeCandidates(item: Item): MergeCandidate[] {
+  if (item.skipMerge) return [];
+  const own = new Set(itemPhotoIds(item));
+  return state.items
+    .filter(
+      (i) =>
+        i.jobId === item.jobId &&
+        i.id !== item.id &&
+        i.status === "done" &&
+        i.createdAt <= item.createdAt &&
+        (!item.roomId || !i.roomId || i.roomId === item.roomId) &&
+        !itemPhotoIds(i).some((p) => own.has(p)),
+    )
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, MAX_CANDIDATES)
+    .map((i, idx) => {
+      const ids = itemPhotoIds(i);
+      const lastPhoto = ids[ids.length - 1];
+      return {
+        id: i.id,
+        name: i.name,
+        description: i.description,
+        thumb: idx < MAX_CANDIDATE_THUMBS && lastPhoto ? state.thumbs[lastPhoto] : undefined,
+      };
+    });
+}
+
+async function requestAnalysis(photoId: string, candidates: MergeCandidate[]): Promise<AnalyzeResponse> {
   const blob = await getPhotoBlob(photoId);
   if (!blob) throw new Error("Photo is missing");
   const image = await blobToDataUrl(blob);
@@ -378,6 +538,7 @@ async function requestAnalysis(photoId: string): Promise<AnalyzeResponse> {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         image,
+        candidates: candidates.length ? candidates : undefined,
         clientKey: ai.apiKey ? { provider: ai.provider, apiKey: ai.apiKey, model: ai.model || undefined } : undefined,
       }),
     });
@@ -392,10 +553,20 @@ async function requestAnalysis(photoId: string): Promise<AnalyzeResponse> {
 async function analyze(item: Item) {
   await writeItem({ ...(state.items.find((i) => i.id === item.id) ?? item), status: "analyzing" });
   try {
-    const result = await requestAnalysis(item.photoId!);
+    const candidates = mergeCandidates(item);
+    const result = await requestAnalysis(item.photoId!, candidates);
     backoff.delete(item.id);
     const current = state.items.find((i) => i.id === item.id);
     if (!current) return;
+    const sameAs =
+      result.sameAsId && candidates.some((c) => c.id === result.sameAsId)
+        ? state.items.find((i) => i.id === result.sameAsId && i.jobId === current.jobId)
+        : undefined;
+    if (sameAs) {
+      // Another photo of an item already listed: attach it there instead of adding a line.
+      await mergeItems(sameAs.id, [current.id]);
+      return;
+    }
     const lines = result.items.length
       ? result.items
       : [{ name: "Unidentified item", description: "", quantity: 1, category: "Other", estimatedUsedValueCad: 0, estimatedNewPriceCad: 0 }];
@@ -414,7 +585,7 @@ async function analyze(item: Item) {
     const [first, ...others] = lines;
     // The room may have been changed while the photo was in flight; keep the user's choice.
     await writeItem(toItem(first, current));
-    const extras = others.map((a, idx) => toItem(a, { ...current, id: uid(), createdAt: current.createdAt + idx + 1 }));
+    const extras = others.map((a, idx) => toItem(a, { ...current, id: uid(), photoIds: current.photoId ? [current.photoId] : [], createdAt: current.createdAt + idx + 1 }));
     if (extras.length) {
       const db = await getDb();
       const tx = db.transaction("items", "readwrite");

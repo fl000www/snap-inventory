@@ -1,6 +1,6 @@
 import "server-only";
-import type { AnalyzedItem } from "../types";
-import { INVENTORY_SCHEMA, SYSTEM_PROMPT, normalizeItems } from "./schema";
+import type { AnalyzedItem, MergeCandidate } from "../types";
+import { INVENTORY_SCHEMA, SYSTEM_PROMPT, normalizeItems, normalizeSameAsId } from "./schema";
 import { mockAnalyze } from "./mock";
 
 export type Provider = "openai" | "xai";
@@ -53,8 +53,33 @@ export class ProviderError extends Error {
   }
 }
 
-export async function analyzeImage(dataUrl: string, cfg: ResolvedConfig): Promise<AnalyzedItem[]> {
-  if (cfg.provider === "mock") return mockAnalyze(dataUrl);
+export interface AnalyzeResult {
+  items: AnalyzedItem[];
+  sameAsId: string | null;
+}
+
+function candidateContent(candidates: MergeCandidate[]) {
+  if (!candidates.length) return [];
+  const parts: ({ type: "text"; text: string } | { type: "image_url"; image_url: { url: string; detail: "low" } })[] = [
+    {
+      type: "text",
+      text:
+        "Items already recorded in this job (most recent first). If the photo below shows one of these same physical items, return its id as sameAsId:",
+    },
+  ];
+  for (const c of candidates) {
+    parts.push({ type: "text", text: `- id: ${c.id} | ${c.name}${c.description ? ` — ${c.description}` : ""}${c.thumb ? " (photo follows)" : ""}` });
+    if (c.thumb) parts.push({ type: "image_url", image_url: { url: c.thumb, detail: "low" } });
+  }
+  return parts;
+}
+
+export async function analyzeImage(
+  dataUrl: string,
+  cfg: ResolvedConfig,
+  candidates: MergeCandidate[] = [],
+): Promise<AnalyzeResult> {
+  if (cfg.provider === "mock") return { items: await mockAnalyze(dataUrl), sameAsId: null };
 
   const base = process.env.AI_BASE_URL?.replace(/\/+$/, "");
   const endpoint = base ? `${base}/chat/completions` : ENDPOINTS[cfg.provider];
@@ -70,7 +95,8 @@ export async function analyzeImage(dataUrl: string, cfg: ResolvedConfig): Promis
         {
           role: "user",
           content: [
-            { type: "text", text: "Inventory the contents in this photo." },
+            ...candidateContent(candidates),
+            { type: "text", text: "New photo — inventory its main subject (centre / foreground only):" },
             { type: "image_url", image_url: { url: dataUrl, detail: "high" } },
           ],
         },
@@ -107,5 +133,5 @@ export async function analyzeImage(dataUrl: string, cfg: ResolvedConfig): Promis
     if (!match) throw new ProviderError("AI returned an unreadable response.", 502);
     parsed = JSON.parse(match[0]);
   }
-  return normalizeItems(parsed);
+  return { items: normalizeItems(parsed), sameAsId: normalizeSameAsId(parsed, candidates.map((c) => c.id)) };
 }

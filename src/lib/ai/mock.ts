@@ -58,5 +58,6 @@ function hash(s: string) {
 
 export async function mockAnalyze(dataUrl: string): Promise<AnalyzedItem[]> {
   await new Promise((r) => setTimeout(r, 900 + Math.random() * 1200));
-  return CATALOG[hash(dataUrl) % CATALOG.length].map((i) => ({ ...i }));
+  // Mirrors the real prompt's "main subject only" behaviour: one line per photo.
+  return CATALOG[hash(dataUrl) % CATALOG.length].slice(0, 1).map((i) => ({ ...i }));
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { AlertTriangle, ImageOff, Loader2, Plus, RotateCw, WifiOff } from "lucide-react";
+import { AlertTriangle, Check, ImageOff, Images, Loader2, Plus, RotateCw, WifiOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -15,7 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { lineUsed, money, todayIso, totals } from "@/lib/format";
 import { createJob, createRoom, ensureJob, retryItem, selectRoom, updateJob, useStore } from "@/lib/store";
-import type { Item, Job } from "@/lib/types";
+import { itemPhotoIds, type Item, type Job } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export function useCurrentJob() {
@@ -31,7 +31,7 @@ export function useCurrentJob() {
   return { job, rooms, items, totals: sums, pending };
 }
 
-export function Thumb({ photoId, className }: { photoId: string | null; className?: string }) {
+export function Thumb({ photoId, className, count }: { photoId: string | null; className?: string; count?: number }) {
   const src = useStore((s) => (photoId ? s.thumbs[photoId] : undefined));
   return (
     <div className={cn("relative shrink-0 overflow-hidden rounded-lg bg-muted", className ?? "size-16")}>
@@ -41,12 +41,40 @@ export function Thumb({ photoId, className }: { photoId: string | null; classNam
       ) : (
         <ImageOff className="absolute inset-0 m-auto size-6 text-muted-foreground" />
       )}
+      {count && count > 1 ? (
+        <span
+          className="absolute right-0.5 bottom-0.5 flex items-center gap-0.5 rounded-md bg-black/70 px-1 text-[11px] font-semibold text-white"
+          data-testid="photo-count"
+        >
+          <Images className="size-3" />
+          {count}
+        </span>
+      ) : null}
     </div>
   );
 }
 
-export function ItemRow({ item, onOpen, roomName }: { item: Item; onOpen: () => void; roomName?: string }) {
+/** Whether prices are shown for a job (on unless switched off). */
+export function useIncludePrices(jobId: string | null | undefined) {
+  return useStore((s) => s.jobs.find((j) => j.id === jobId)?.includePrices !== false);
+}
+
+export function ItemRow({
+  item,
+  onOpen,
+  roomName,
+  selecting,
+  selected,
+}: {
+  item: Item;
+  onOpen: () => void;
+  roomName?: string;
+  /** Multi-select mode: tapping toggles selection instead of opening. */
+  selecting?: boolean;
+  selected?: boolean;
+}) {
   const online = useStore((s) => s.online);
+  const priced = useIncludePrices(item.jobId);
   const busy = item.status === "pending" || item.status === "analyzing";
   return (
     <div
@@ -56,9 +84,23 @@ export function ItemRow({ item, onOpen, roomName }: { item: Item; onOpen: () => 
       onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onOpen()}
       data-testid="item-row"
       data-status={item.status}
-      className="flex min-h-20 w-full cursor-pointer items-center gap-3 rounded-2xl border bg-card p-2 pr-3 text-left transition active:scale-[0.99] active:bg-muted"
+      aria-pressed={selecting ? !!selected : undefined}
+      className={cn(
+        "flex min-h-20 w-full cursor-pointer items-center gap-3 rounded-2xl border bg-card p-2 pr-3 text-left transition active:scale-[0.99] active:bg-muted",
+        selecting && selected && "border-primary ring-2 ring-primary/40",
+      )}
     >
-      <Thumb photoId={item.photoId} />
+      {selecting && (
+        <span
+          className={cn(
+            "flex size-7 shrink-0 items-center justify-center rounded-full border-2",
+            selected ? "border-primary bg-primary text-primary-foreground" : "border-muted-foreground/40",
+          )}
+        >
+          {selected && <Check className="size-4" />}
+        </span>
+      )}
+      <Thumb photoId={item.photoId} count={itemPhotoIds(item).length} />
       <div className="min-w-0 flex-1">
         {busy ? (
           <>
@@ -85,8 +127,14 @@ export function ItemRow({ item, onOpen, roomName }: { item: Item; onOpen: () => 
           <>
             <p className="truncate font-semibold leading-tight">{item.name}</p>
             <p className="truncate text-sm text-muted-foreground">
-              {item.quantity} × {money(item.usedValue)}
-              <span className="mx-1">·</span>new {money(item.newValue)}
+              {priced ? (
+                <>
+                  {item.quantity} × {money(item.usedValue)}
+                  <span className="mx-1">·</span>new {money(item.newValue)}
+                </>
+              ) : (
+                <>Qty {item.quantity}</>
+              )}
               {roomName && (
                 <>
                   <span className="mx-1">·</span>
@@ -97,7 +145,7 @@ export function ItemRow({ item, onOpen, roomName }: { item: Item; onOpen: () => 
           </>
         )}
       </div>
-      {item.status === "error" ? (
+      {item.status === "error" && !selecting ? (
         <Button
           variant="outline"
           className="h-12 px-4 text-base"
@@ -108,7 +156,7 @@ export function ItemRow({ item, onOpen, roomName }: { item: Item; onOpen: () => 
         >
           <RotateCw className="size-5" /> Retry
         </Button>
-      ) : item.status === "done" ? (
+      ) : item.status === "done" && priced ? (
         <p className="shrink-0 text-right text-base font-semibold tabular-nums">{money(lineUsed(item))}</p>
       ) : null}
     </div>
@@ -126,13 +174,64 @@ export function Stat({ label, value, className }: { label: string; value: string
   );
 }
 
-export function TotalsStrip({ items }: { items: Item[] }) {
+export function TotalsStrip({ items, includePrices = true }: { items: Item[]; includePrices?: boolean }) {
   const t = totals(items);
+  if (!includePrices) {
+    const photos = items.reduce((s, i) => s + itemPhotoIds(i).length, 0);
+    return (
+      <div className="grid grid-cols-3 gap-2">
+        <Stat label="Units" value={String(t.count)} />
+        <Stat label="Lines" value={String(items.length)} />
+        <Stat label="Photos" value={String(photos)} />
+      </div>
+    );
+  }
   return (
     <div className="grid grid-cols-3 gap-2">
       <Stat label="Units" value={String(t.count)} />
       <Stat label="Used value" value={money(t.used)} />
       <Stat label="Original" value={money(t.original)} />
+    </div>
+  );
+}
+
+/** "Importing 3 of 12" while files are read, then "Analyzing 3 of 12" until the batch is done. */
+export function BatchProgress() {
+  const importing = useStore((s) => s.importing);
+  const batch = useStore((s) => s.batch);
+  const items = useStore((s) => s.items);
+  const online = useStore((s) => s.online);
+  if (importing) {
+    return (
+      <ProgressBar
+        label={`Importing ${Math.min(importing.done + 1, importing.total)} of ${importing.total}`}
+        value={importing.done / importing.total}
+      />
+    );
+  }
+  if (!batch.length) return null;
+  const finished = batch.filter((id) => {
+    const i = items.find((x) => x.id === id);
+    return !i || i.status === "done" || i.status === "error";
+  }).length;
+  if (finished >= batch.length) return null;
+  return (
+    <ProgressBar
+      label={online ? `Analyzing ${finished + 1} of ${batch.length}` : `${batch.length - finished} imported photos waiting for connection`}
+      value={finished / batch.length}
+    />
+  );
+}
+
+function ProgressBar({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="flex w-full flex-col gap-1.5 rounded-2xl border bg-card px-4 py-3" data-testid="batch-progress" role="status">
+      <p className="flex items-center gap-2 text-sm font-medium">
+        <Loader2 className="size-4 animate-spin text-primary" /> {label}
+      </p>
+      <div className="h-2 overflow-hidden rounded-full bg-muted">
+        <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${Math.round(value * 100)}%` }} />
+      </div>
     </div>
   );
 }

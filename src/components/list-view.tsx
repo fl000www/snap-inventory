@@ -1,7 +1,22 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { Camera, FileSpreadsheet, FileText, MapPin, MoreVertical, Pencil, Plus, Sheet as SheetIcon, Trash2 } from "lucide-react";
+import {
+  Camera,
+  CircleDollarSign,
+  FileSpreadsheet,
+  FileText,
+  Images,
+  ListChecks,
+  MapPin,
+  Merge,
+  MoreVertical,
+  Pencil,
+  Plus,
+  Sheet as SheetIcon,
+  Trash2,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,10 +27,13 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { exportCsv, exportPdf, exportXlsx } from "@/lib/export";
 import { lineNew, lineUsed, money, prettyDate } from "@/lib/format";
-import { addManualItem, deleteRoom, renameRoom, useStore } from "@/lib/store";
+import { Switch } from "@/components/ui/switch";
+import { addManualItem, clearJobPrices, deleteRoom, mergeItems, renameRoom, setIncludePrices, useStore } from "@/lib/store";
 import type { Item } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { ConfirmDialog, ItemRow, JobFormDialog, NewRoomDialog, TotalsStrip, useCurrentJob } from "./shared";
+import { ImportPhotosButton } from "./import-button";
+import { PhotosGallery } from "./photos-gallery";
+import { BatchProgress, ConfirmDialog, ItemRow, JobFormDialog, NewRoomDialog, TotalsStrip, useCurrentJob } from "./shared";
 
 type Filter = "all" | "none" | string;
 
@@ -27,6 +45,11 @@ export function ListView({ onEdit, onShoot }: { onEdit: (id: string) => void; on
   const [roomDialog, setRoomDialog] = useState(false);
   const [deleteRoomId, setDeleteRoomId] = useState<string | null>(null);
   const [exporting, setExporting] = useState<string | null>(null);
+  const [gallery, setGallery] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [confirmMerge, setConfirmMerge] = useState(false);
 
   const groups = useMemo(() => {
     const g = rooms.map((r) => ({ id: r.id as string | null, name: r.name, items: items.filter((i) => i.roomId === r.id) }));
@@ -65,6 +88,15 @@ export function ListView({ onEdit, onShoot }: { onEdit: (id: string) => void; on
     }
   };
   const data = { job, rooms, items, thumbs };
+  const priced = job.includePrices !== false;
+  const photoCount = new Set(items.flatMap((i) => (i.photoIds?.length ? i.photoIds : i.photoId ? [i.photoId] : []))).size;
+  const toggleSelect = (id: string) =>
+    setSelected((s) => (s.includes(id) ? s.filter((x) => x !== id) : [...s, id]));
+  const exitSelect = () => {
+    setSelecting(false);
+    setSelected([]);
+  };
+  const mergeTarget = items.filter((i) => selected.includes(i.id)).sort((a, b) => a.createdAt - b.createdAt)[0];
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-4 pt-3 pb-6">
@@ -86,7 +118,7 @@ export function ListView({ onEdit, onShoot }: { onEdit: (id: string) => void; on
           </Button>
         </div>
         <div className="mt-4">
-          <TotalsStrip items={items} />
+          <TotalsStrip items={items} includePrices={priced} />
         </div>
         {pending > 0 && <p className="mt-2 text-sm text-muted-foreground">{pending} photo(s) still analyzing…</p>}
         <div className="mt-4 grid grid-cols-3 gap-2">
@@ -99,6 +131,40 @@ export function ListView({ onEdit, onShoot }: { onEdit: (id: string) => void; on
           <Button variant="outline" className="h-14 text-base" disabled={!!exporting} onClick={() => run("csv", () => exportCsv(data))} data-testid="export-csv">
             <SheetIcon className="size-5" /> CSV
           </Button>
+        </div>
+        <div className="mt-2 grid grid-cols-2 gap-2">
+          <Button variant="secondary" className="h-12 text-base" onClick={() => setGallery(true)} data-testid="open-photos">
+            <Images className="size-5" /> Photos{photoCount ? ` (${photoCount})` : ""}
+          </Button>
+          <ImportPhotosButton className="h-12 px-2" label="Import photos" variant="secondary" testId="job-import" />
+        </div>
+        <div className="mt-3 flex items-center gap-3 rounded-xl bg-muted/50 px-3 py-2">
+          <CircleDollarSign className="size-5 shrink-0 text-muted-foreground" />
+          <label htmlFor="include-prices" className="flex-1 text-base font-medium">
+            Include prices
+            <span className="block text-xs font-normal text-muted-foreground">
+              {priced ? "Shown in the list and all exports" : "Hidden from the list and all exports"}
+            </span>
+          </label>
+          <Switch
+            id="include-prices"
+            checked={priced}
+            onCheckedChange={(v) => setIncludePrices(job.id, v)}
+            data-testid="include-prices"
+          />
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button variant="ghost" className="size-10" aria-label="Price options" data-testid="price-options" />}>
+              <MoreVertical className="size-5" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-52">
+              <DropdownMenuItem className="h-11 text-base" variant="destructive" onClick={() => setConfirmClear(true)} data-testid="clear-prices">
+                <Trash2 className="size-4" /> Clear all prices
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+        <div className="mt-3">
+          <BatchProgress />
         </div>
       </section>
 
@@ -123,14 +189,44 @@ export function ListView({ onEdit, onShoot }: { onEdit: (id: string) => void; on
         >
           <Plus className="size-4" /> Room
         </button>
+        {items.length > 1 && (
+          <button
+            type="button"
+            onClick={() => (selecting ? exitSelect() : setSelecting(true))}
+            className={cn(
+              "flex h-11 shrink-0 items-center gap-1 rounded-full border px-4 text-base font-medium",
+              selecting ? "border-primary text-primary" : "text-muted-foreground",
+            )}
+            data-testid="select-mode"
+          >
+            <ListChecks className="size-4" /> {selecting ? "Done" : "Select"}
+          </button>
+        )}
       </div>
+
+      {selecting && (
+        <div className="sticky top-16 z-20 flex items-center gap-2 rounded-2xl border bg-background/95 p-2 shadow-lg backdrop-blur">
+          <Button variant="ghost" className="size-11" aria-label="Cancel selection" onClick={exitSelect}>
+            <X className="size-5" />
+          </Button>
+          <p className="flex-1 text-sm">
+            {selected.length < 2 ? "Tap the lines that are the same item" : `${selected.length} selected`}
+          </p>
+          <Button className="h-11 text-base" disabled={selected.length < 2} onClick={() => setConfirmMerge(true)} data-testid="merge-selected">
+            <Merge className="size-4" /> Merge
+          </Button>
+        </div>
+      )}
 
       {groups.map((g) => (
         <RoomSection
           key={g.id ?? "none"}
           name={g.name}
           items={g.items}
-          onEdit={onEdit}
+          onEdit={selecting ? toggleSelect : onEdit}
+          selecting={selecting}
+          selected={selected}
+          priced={priced}
           onRename={g.id ? () => {
             const name = window.prompt("Rename room", g.name);
             if (name) renameRoom(g.id!, name);
@@ -149,6 +245,31 @@ export function ListView({ onEdit, onShoot }: { onEdit: (id: string) => void; on
         </div>
       )}
 
+      {gallery && <PhotosGallery job={job} rooms={rooms} items={items} onClose={() => setGallery(false)} />}
+      <ConfirmDialog
+        open={confirmClear}
+        onOpenChange={setConfirmClear}
+        title="Clear all prices?"
+        description={`Removes the used and original prices from every item in “${job.name}”. Names, descriptions and photos are kept. This can't be undone.`}
+        confirmLabel="Clear prices"
+        onConfirm={async () => {
+          const n = await clearJobPrices(job.id);
+          toast.success(n ? `Cleared prices on ${n} item${n === 1 ? "" : "s"}` : "No prices to clear");
+        }}
+      />
+      <ConfirmDialog
+        open={confirmMerge}
+        onOpenChange={setConfirmMerge}
+        title={`Merge ${selected.length} lines?`}
+        description={`They become one item${mergeTarget ? ` (“${mergeTarget.name || "first selected"}”)` : ""} with all ${selected.length} lines' photos. Its name, quantity and prices are kept; you can split a photo back out later.`}
+        confirmLabel="Merge"
+        onConfirm={async () => {
+          if (!mergeTarget) return;
+          await mergeItems(mergeTarget.id, selected);
+          toast.success("Merged into one item");
+          exitSelect();
+        }}
+      />
       <JobFormDialog open={editJob} onOpenChange={setEditJob} job={job} />
       <NewRoomDialog open={roomDialog} onOpenChange={setRoomDialog} jobId={job.id} select={false} />
       <ConfirmDialog
@@ -167,6 +288,9 @@ function RoomSection({
   name,
   items,
   onEdit,
+  selecting,
+  selected,
+  priced,
   onRename,
   onDelete,
   onAdd,
@@ -174,6 +298,9 @@ function RoomSection({
   name: string;
   items: Item[];
   onEdit: (id: string) => void;
+  selecting: boolean;
+  selected: string[];
+  priced: boolean;
   onRename?: () => void;
   onDelete?: () => void;
   onAdd: () => void;
@@ -187,7 +314,8 @@ function RoomSection({
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-lg font-bold">{name}</h2>
           <p className="text-sm text-muted-foreground tabular-nums">
-            {items.length} line{items.length === 1 ? "" : "s"} · {money(used)} used · {money(orig)} new
+            {items.length} line{items.length === 1 ? "" : "s"}
+            {priced && <> · {money(used)} used · {money(orig)} new</>}
           </p>
         </div>
         {(onRename || onDelete) && (
@@ -207,7 +335,13 @@ function RoomSection({
         )}
       </div>
       {items.map((item) => (
-        <ItemRow key={item.id} item={item} onOpen={() => onEdit(item.id)} />
+        <ItemRow
+          key={item.id}
+          item={item}
+          onOpen={() => onEdit(item.id)}
+          selecting={selecting}
+          selected={selected.includes(item.id)}
+        />
       ))}
       <Button variant="ghost" className="h-12 justify-start text-base text-muted-foreground" onClick={onAdd}>
         <Plus className="size-5" /> Add item without photo

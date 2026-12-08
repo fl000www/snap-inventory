@@ -1,0 +1,101 @@
+"use client";
+
+import { getPhotoBlob } from "./store";
+import { itemPhotoIds, type Item, type Room } from "./types";
+
+export interface GalleryPhoto {
+  photoId: string;
+  /** Item(s) shown in this photo (a legacy multi-item photo can belong to several lines). */
+  items: Item[];
+  roomName: string | null;
+  /** e.g. "001" or "001-2" */
+  number: string;
+  fileName: string;
+}
+
+/** Filename-safe chunk: letters, digits and dashes only. */
+export function sanitizeName(s: string, fallback: string) {
+  const out = s
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^A-Za-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/g, "");
+  return out || fallback;
+}
+
+/**
+ * Every photo of a job in report order: rooms in creation order, then items without a room,
+ * items by capture time. Items with several photos get 001-1, 001-2, ...
+ */
+export function galleryPhotos(rooms: Room[], items: Item[]): GalleryPhoto[] {
+  const roomName = (id: string | null) => rooms.find((r) => r.id === id)?.name ?? null;
+  const order = new Map(rooms.map((r, i) => [r.id, i]));
+  const rank = (i: Item) => (i.roomId && order.has(i.roomId) ? order.get(i.roomId)! : rooms.length);
+  const sorted = [...items].sort((a, b) => rank(a) - rank(b) || a.createdAt - b.createdAt);
+
+  const out: GalleryPhoto[] = [];
+  const seen = new Map<string, GalleryPhoto>();
+  let n = 0;
+  for (const item of sorted) {
+    const ids = itemPhotoIds(item).filter((p) => !seen.has(p));
+    // Shared photo already listed under an earlier line: just tag this line onto it.
+    for (const p of itemPhotoIds(item)) if (seen.has(p) && !ids.includes(p)) seen.get(p)!.items.push(item);
+    if (!ids.length) continue;
+    n++;
+    const num = String(n).padStart(3, "0");
+    const room = roomName(item.roomId);
+    const known = item.status === "done" && item.name.trim();
+    const base = `${sanitizeName(room ?? "", "NoRoom")}_${known ? sanitizeName(item.name, "photo") : "photo"}`;
+    ids.forEach((photoId, k) => {
+      const number = ids.length > 1 ? `${num}-${k + 1}` : num;
+      const entry: GalleryPhoto = { photoId, items: [item], roomName: room, number, fileName: `${number}_${base}.jpg` };
+      seen.set(photoId, entry);
+      out.push(entry);
+    });
+  }
+  return out;
+}
+
+export async function photoFile(p: GalleryPhoto): Promise<File | null> {
+  const blob = await getPhotoBlob(p.photoId);
+  return blob ? new File([blob], p.fileName, { type: blob.type || "image/jpeg" }) : null;
+}
+
+export async function buildPhotosZip(photos: GalleryPhoto[], onProgress?: (done: number, total: number) => void) {
+  const { zipSync } = await import("fflate");
+  const entries: Record<string, [Uint8Array, { level: 0 }]> = {};
+  let done = 0;
+  for (const p of photos) {
+    const blob = await getPhotoBlob(p.photoId);
+    if (blob) entries[p.fileName] = [new Uint8Array(await blob.arrayBuffer()), { level: 0 }];
+    onProgress?.(++done, photos.length);
+  }
+  const zipped = zipSync(entries);
+  return new Blob([zipped as BlobPart], { type: "application/zip" });
+}
+
+export function isIOS() {
+  if (typeof navigator === "undefined") return false;
+  return /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
+export function canShareFiles(files: File[]) {
+  try {
+    return typeof navigator !== "undefined" && !!navigator.canShare && navigator.canShare({ files });
+  } catch {
+    return false;
+  }
+}
+
+export function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}

@@ -3,11 +3,16 @@ import { CATEGORIES, type AnalyzedItem } from "../types";
 export const INVENTORY_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["items"],
+  required: ["sameAsId", "items"],
   properties: {
+    sameAsId: {
+      type: "string",
+      description:
+        "If the main subject is the same physical item as one of the listed existing items (another angle/close-up), that item's id. Otherwise an empty string.",
+    },
     items: {
       type: "array",
-      description: "One entry per distinct item (or group of identical items) visible in the photo.",
+      description: "The main subject item(s) of the photo. Usually exactly one entry.",
       items: {
         type: "object",
         additionalProperties: false,
@@ -42,20 +47,29 @@ export const INVENTORY_SCHEMA = {
 } as const;
 
 export const SYSTEM_PROMPT = `You are a contents inventory assistant for a Canadian asbestos abatement / restoration company.
-A field worker photographs household contents before they are discarded. Your output becomes an insurance-style contents list.
+A field worker photographs household contents one item at a time before they are discarded. Your output becomes an insurance-style contents list.
 
-Rules:
-- List every distinct, identifiable household item or group of identical items in the photo. Return one entry per item type; use quantity for identical units (e.g. 4 matching dining chairs = one entry, quantity 4).
-- Ignore fixed building elements (walls, floors, ceilings, windows, built-in cabinets, ductwork, pipes) unless they are clearly loose contents.
-- Skip tiny clutter that has no meaningful value unless it is the main subject of the photo.
+Focus on the subject:
+- The worker points the camera at ONE item per photo. Identify only the main subject: the item(s) in the centre / foreground that the photo is clearly framed around.
+- Ignore everything in the background, items only partly visible at the edges of the frame, and anything small or out of focus behind the subject.
+- Ignore walls, floors, ceilings, windows, doors, built-in cabinets, ductwork, pipes and other fixed building elements.
+- Default to exactly ONE entry. Only return more than one entry when several distinct items are equally the subject (e.g. a deliberately arranged group of items in the middle of the frame).
+- Identical units that are together the subject (e.g. a stack of 4 matching chairs) are one entry with quantity.
+- If no identifiable contents are the subject, return an empty items array.
+
+Same item, another photo:
+- You may be given a list of items already recorded in this job (with ids, and sometimes their photo). Workers often take several photos of the same item (different angle, label close-up, model plate).
+- If the main subject of this photo is the SAME physical item as one of them, set sameAsId to that id (still fill items with your best description). Only do this when you are confident it is the same object, not just a similar kind of item.
+- Otherwise set sameAsId to "".
+
+Details:
 - name: short and plain (e.g. "Upright vacuum cleaner").
 - description: one sentence with brand, model, material, size, colour and condition when you can see them. Do not invent brands you cannot read or recognize.
 - estimatedNewPriceCad: typical current replacement retail price per unit for a comparable new item in Canada, CAD.
 - estimatedUsedValueCad: realistic resale / depreciated value per unit given age and visible condition, CAD. Must be <= estimatedNewPriceCad.
-- Round prices to whole dollars. Never return negative numbers.
-- If the photo shows no identifiable contents, return an empty items array.`;
+- Round prices to whole dollars. Never return negative numbers.`;
 
-const MAX_ITEMS = 25;
+const MAX_ITEMS = 10;
 
 export function normalizeItems(raw: unknown): AnalyzedItem[] {
   const list = (raw as { items?: unknown[] })?.items;
@@ -79,4 +93,9 @@ export function normalizeItems(raw: unknown): AnalyzedItem[] {
       estimatedNewPriceCad: newPrice,
     };
   });
+}
+
+export function normalizeSameAsId(raw: unknown, candidateIds: string[]): string | null {
+  const id = String((raw as { sameAsId?: unknown })?.sameAsId ?? "").trim();
+  return id && candidateIds.includes(id) ? id : null;
 }

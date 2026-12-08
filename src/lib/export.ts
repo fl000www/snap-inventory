@@ -1,14 +1,19 @@
 "use client";
 
 import { lineNew, lineUsed, money, prettyDate, slug, totals } from "./format";
-import type { Item, Job, Room } from "./types";
+import { itemPhotoIds, type Item, type Job, type Room } from "./types";
 
 export interface ReportData {
   job: Job;
   rooms: Room[];
   items: Item[];
   thumbs: Record<string, string>;
+  /** Defaults to the job's setting (on unless switched off). */
+  includePrices?: boolean;
 }
+
+export const pricesOn = (data: Pick<ReportData, "job" | "includePrices">) =>
+  data.includePrices ?? data.job.includePrices !== false;
 
 interface Group {
   name: string;
@@ -49,7 +54,12 @@ const HEADERS = [
   "Original price total (CAD)",
 ];
 
+function headers(data: ReportData) {
+  return pricesOn(data) ? HEADERS : HEADERS.slice(0, 5);
+}
+
 function rows(data: ReportData) {
+  const priced = pricesOn(data);
   return groupByRoom(data).flatMap((g) =>
     g.items.map((i) => [
       g.name,
@@ -57,12 +67,14 @@ function rows(data: ReportData) {
       i.description,
       i.category,
       i.quantity,
-      i.usedValue ?? 0,
-      lineUsed(i),
-      i.newValue ?? 0,
-      lineNew(i),
+      ...(priced ? [i.usedValue ?? 0, lineUsed(i), i.newValue ?? 0, lineNew(i)] : []),
     ]),
   );
+}
+
+function totalRow(data: ReportData) {
+  const t = totals(data.items);
+  return pricesOn(data) ? ["TOTAL", "", "", "", t.count, "", t.used, "", t.original] : ["TOTAL", "", "", "", t.count];
 }
 
 function csvCell(v: string | number) {
@@ -71,8 +83,7 @@ function csvCell(v: string | number) {
 }
 
 export function buildCsv(data: ReportData) {
-  const t = totals(data.items);
-  const lines = [HEADERS, ...rows(data), ["TOTAL", "", "", "", t.count, "", t.used, "", t.original]];
+  const lines = [headers(data), ...rows(data), totalRow(data)];
   return "\uFEFF" + lines.map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
 }
 
@@ -82,22 +93,22 @@ export function exportCsv(data: ReportData) {
 
 export async function exportXlsx(data: ReportData) {
   const XLSX = await import("xlsx");
-  const t = totals(data.items);
+  const priced = pricesOn(data);
   const aoa: (string | number)[][] = [
     ["Contents Inventory"],
     ["Job", data.job.name],
     ["Address", data.job.address],
     ["Date", data.job.date],
     [],
-    HEADERS,
+    headers(data),
     ...rows(data),
-    ["TOTAL", "", "", "", t.count, "", t.used, "", t.original],
+    totalRow(data),
   ];
   const ws = XLSX.utils.aoa_to_sheet(aoa);
-  ws["!cols"] = [16, 28, 50, 18, 6, 14, 14, 14, 14].map((wch) => ({ wch }));
+  ws["!cols"] = (priced ? [16, 28, 50, 18, 6, 14, 14, 14, 14] : [16, 28, 50, 18, 6]).map((wch) => ({ wch }));
   const firstData = 7;
   const last = aoa.length;
-  for (let r = firstData; r <= last; r++) {
+  for (let r = firstData; r <= (priced ? last : 0); r++) {
     for (const c of ["F", "G", "H", "I"]) {
       const cell = ws[`${c}${r}`];
       if (cell && typeof cell.v === "number") cell.z = '"$"#,##0.00';
@@ -119,6 +130,7 @@ export async function buildPdf(data: ReportData) {
   const pageW = doc.internal.pageSize.getWidth();
   const margin = 36;
   const t = totals(data.items);
+  const priced = pricesOn(data);
   const accent: [number, number, number] = [234, 88, 12];
 
   doc.setFillColor(...accent);
@@ -151,8 +163,16 @@ export async function buildPdf(data: ReportData) {
     startY: y + 4,
     theme: "grid",
     margin: { left: margin, right: margin },
-    head: [["Line items", "Units", "Est. used value", "Est. original price"]],
-    body: [[String(data.items.filter((i) => i.status === "done").length), String(t.count), money(t.used, true), money(t.original, true)]],
+    head: [priced ? ["Line items", "Units", "Est. used value", "Est. original price"] : ["Line items", "Units", "Photos"]],
+    body: [
+      priced
+        ? [String(data.items.filter((i) => i.status === "done").length), String(t.count), money(t.used, true), money(t.original, true)]
+        : [
+            String(data.items.filter((i) => i.status === "done").length),
+            String(t.count),
+            String(data.items.filter((i) => i.status === "done").reduce((s, i) => s + itemPhotoIds(i).length, 0)),
+          ],
+    ],
     headStyles: { fillColor: [40, 40, 40] },
     styles: { fontSize: 10, halign: "center" },
   });
@@ -177,7 +197,9 @@ export async function buildPdf(data: ReportData) {
     doc.setFont("helvetica", "normal");
     doc.setFontSize(10);
     doc.setTextColor(90);
-    doc.text(`Subtotal: ${money(used, true)} used · ${money(orig, true)} original`, pageW - margin, headY, { align: "right" });
+    if (priced) {
+      doc.text(`Subtotal: ${money(used, true)} used · ${money(orig, true)} original`, pageW - margin, headY, { align: "right" });
+    }
 
     autoTable(doc, {
       startY: headY + 8,
@@ -185,24 +207,25 @@ export async function buildPdf(data: ReportData) {
       rowPageBreak: "avoid",
       showFoot: "lastPage",
       margin: { left: margin, right: margin, top: 40 },
-      head: [["Photo", "Item", "Qty", "Used / unit", "Used total", "Orig. / unit", "Orig. total"]],
+      head: [priced ? ["Photo", "Item", "Qty", "Used / unit", "Used total", "Orig. / unit", "Orig. total"] : ["Photo", "Item", "Qty"]],
       body: g.items.map((i) => [
         "",
-        `${i.name}\n${i.description}${i.category ? `\n${i.category}` : ""}`,
+        `${i.name}\n${i.description}${i.category ? `\n${i.category}` : ""}${itemPhotoIds(i).length > 1 ? `\n${itemPhotoIds(i).length} photos` : ""}`,
         String(i.quantity),
-        money(i.usedValue, true),
-        money(lineUsed(i), true),
-        money(i.newValue, true),
-        money(lineNew(i), true),
+        ...(priced ? [money(i.usedValue, true), money(lineUsed(i), true), money(i.newValue, true), money(lineNew(i), true)] : []),
       ]),
-      foot: [["", "Room total", String(g.items.reduce((s, i) => s + i.quantity, 0)), "", money(used, true), "", money(orig, true)]],
+      foot: [
+        priced
+          ? ["", "Room total", String(g.items.reduce((s, i) => s + i.quantity, 0)), "", money(used, true), "", money(orig, true)]
+          : ["", "Room total", String(g.items.reduce((s, i) => s + i.quantity, 0))],
+      ],
       headStyles: { fillColor: accent, fontSize: 9 },
       footStyles: { fillColor: [235, 235, 235], textColor: 20, fontStyle: "bold", fontSize: 9 },
       styles: { fontSize: 8.5, cellPadding: 4, valign: "middle", overflow: "linebreak" },
       columnStyles: {
         0: { cellWidth: THUMB + 8, minCellHeight: THUMB + 8 },
         1: { cellWidth: "auto" },
-        2: { cellWidth: 30, halign: "center" },
+        2: { cellWidth: priced ? 30 : 40, halign: "center" },
         3: { cellWidth: 58, halign: "right" },
         4: { cellWidth: 62, halign: "right" },
         5: { cellWidth: 58, halign: "right" },
@@ -216,7 +239,7 @@ export async function buildPdf(data: ReportData) {
         nameCells.set(hook.cell, {
           lines: hook.cell.text,
           nameLines: (doc.splitTextToSize(item.name, width) as string[]).length,
-          categoryLines: item.category ? 1 : 0,
+          categoryLines: (item.category ? 1 : 0) + (itemPhotoIds(item).length > 1 ? 1 : 0),
         });
         hook.cell.text = [];
       },
@@ -243,13 +266,24 @@ export async function buildPdf(data: ReportData) {
         }
         if (hook.section !== "body" || hook.column.index !== 0) return;
         const item = g.items[hook.row.index];
-        const thumb = item?.photoId ? data.thumbs[item.photoId] : undefined;
-        if (!thumb) return;
-        const props = doc.getImageProperties(thumb);
-        const scale = Math.min(THUMB / props.width, THUMB / props.height);
-        const w = props.width * scale;
-        const h = props.height * scale;
-        doc.addImage(thumb, "JPEG", hook.cell.x + (hook.cell.width - w) / 2, hook.cell.y + (hook.cell.height - h) / 2, w, h, item.photoId!, "FAST");
+        if (!item) return;
+        const ids = itemPhotoIds(item).filter((p) => data.thumbs[p]);
+        if (!ids.length) return;
+        // One photo fills the cell; several photos show as a 2x2 grid of the first four.
+        const shown = ids.slice(0, ids.length > 1 ? 4 : 1);
+        const box = shown.length > 1 ? THUMB / 2 - 1 : THUMB;
+        const originX = hook.cell.x + (hook.cell.width - (shown.length > 1 ? THUMB : box)) / 2;
+        const originY = hook.cell.y + (hook.cell.height - (shown.length > 2 ? THUMB : box)) / 2;
+        shown.forEach((pid, k) => {
+          const thumb = data.thumbs[pid];
+          const props = doc.getImageProperties(thumb);
+          const scale = Math.min(box / props.width, box / props.height);
+          const w = props.width * scale;
+          const h = props.height * scale;
+          const cx = originX + (k % 2) * (box + 2);
+          const cy = originY + Math.floor(k / 2) * (box + 2);
+          doc.addImage(thumb, "JPEG", cx + (box - w) / 2, cy + (box - h) / 2, w, h, pid, "FAST");
+        });
       },
     });
   }
@@ -261,8 +295,12 @@ export async function buildPdf(data: ReportData) {
     margin: { left: pageW / 2, right: margin },
     body: [
       ["Total units", String(t.count)],
-      ["Total est. used value", money(t.used, true)],
-      ["Total est. original price", money(t.original, true)],
+      ...(priced
+        ? [
+            ["Total est. used value", money(t.used, true)],
+            ["Total est. original price", money(t.original, true)],
+          ]
+        : []),
     ],
     styles: { fontSize: 11, fontStyle: "bold" },
     columnStyles: { 1: { halign: "right" } },
@@ -275,7 +313,9 @@ export async function buildPdf(data: ReportData) {
     doc.setFontSize(8);
     doc.setTextColor(120);
     doc.text(
-      "Values are AI-assisted estimates in Canadian dollars, editable by the inspector. Not a certified appraisal.",
+      priced
+        ? "Values are AI-assisted estimates in Canadian dollars, editable by the inspector. Not a certified appraisal."
+        : "Item descriptions are AI-assisted and editable by the inspector.",
       margin,
       h - 20,
     );
