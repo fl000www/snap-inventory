@@ -13,6 +13,7 @@ import {
   MoreVertical,
   Pencil,
   Plus,
+  RotateCw,
   Sheet as SheetIcon,
   Trash2,
   X,
@@ -33,6 +34,8 @@ import type { Item } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { ImportPhotosButton } from "./import-button";
 import { PhotosGallery } from "./photos-gallery";
+import { ReanalyzeConfirm, ReanalyzePanel } from "./reanalyze-panel";
+import { startReanalyzeJob } from "@/lib/rebuild";
 import { BatchProgress, ConfirmDialog, ItemRow, JobFormDialog, NewRoomDialog, TotalsStrip, useCurrentJob } from "./shared";
 
 type Filter = "all" | "none" | string;
@@ -50,6 +53,8 @@ export function ListView({ onEdit, onShoot }: { onEdit: (id: string) => void; on
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [confirmMerge, setConfirmMerge] = useState(false);
+  const [confirmReanalyze, setConfirmReanalyze] = useState(false);
+  const rebuildRunning = useStore((s) => s.rebuilds.some((r) => r.jobId === job?.id));
 
   const groups = useMemo(() => {
     const g = rooms.map((r) => ({ id: r.id as string | null, name: r.name, items: items.filter((i) => i.roomId === r.id) }));
@@ -157,6 +162,14 @@ export function ListView({ onEdit, onShoot }: { onEdit: (id: string) => void; on
               <MoreVertical className="size-5" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-52">
+              <DropdownMenuItem
+                className="h-11 text-base"
+                disabled={rebuildRunning}
+                onClick={() => setConfirmReanalyze(true)}
+                data-testid="reanalyze-job"
+              >
+                <RotateCw className="size-4" /> Re-analyze job
+              </DropdownMenuItem>
               <DropdownMenuItem className="h-11 text-base" variant="destructive" onClick={() => setConfirmClear(true)} data-testid="clear-prices">
                 <Trash2 className="size-4" /> Clear all prices
               </DropdownMenuItem>
@@ -166,7 +179,19 @@ export function ListView({ onEdit, onShoot }: { onEdit: (id: string) => void; on
         <div className="mt-3">
           <BatchProgress />
         </div>
+        <ReanalyzePanel job={job} />
       </section>
+      <ReanalyzeConfirm
+        job={job}
+        open={confirmReanalyze}
+        onOpenChange={setConfirmReanalyze}
+        onConfirm={async () => {
+          const r = await startReanalyzeJob(job.id);
+          if (r === "offline") toast.error("You're offline. Connect to the internet to re-analyze this job.");
+          else if (r === "analyzing") toast.error("Some photos are still being analyzed. Wait for them to finish first.");
+          else if (r === "no-photos") toast.error("This job has no photos to re-analyze.");
+        }}
+      />
 
       <div className="-mx-4 flex gap-2 overflow-x-auto px-4 [scrollbar-width:none]">
         {[{ id: "all", name: "All" }, ...rooms, ...(rooms.length ? [{ id: "none", name: "No room" }] : [])].map((r) => (

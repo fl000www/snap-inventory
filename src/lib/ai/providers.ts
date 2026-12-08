@@ -1,7 +1,7 @@
 import "server-only";
 import type { AnalyzedItem, MergeCandidate } from "../types";
 import { INVENTORY_SCHEMA, SYSTEM_PROMPT, normalizeItems, normalizeSameAsId } from "./schema";
-import { mockAnalyze } from "./mock";
+import { mockAnalyze, mockSameAs } from "./mock";
 
 export type Provider = "openai" | "xai";
 
@@ -79,7 +79,7 @@ export async function analyzeImage(
   cfg: ResolvedConfig,
   candidates: MergeCandidate[] = [],
 ): Promise<AnalyzeResult> {
-  if (cfg.provider === "mock") return { items: await mockAnalyze(dataUrl), sameAsId: null };
+  if (cfg.provider === "mock") return { items: await mockAnalyze(dataUrl), sameAsId: mockSameAs(candidates) };
 
   const base = process.env.AI_BASE_URL?.replace(/\/+$/, "");
   const endpoint = base ? `${base}/chat/completions` : ENDPOINTS[cfg.provider];

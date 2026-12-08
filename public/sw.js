@@ -2,7 +2,7 @@
 // Data lives in IndexedDB; AI requests are queued by the app and never cached here.
 // Bumping this only replaces cached app files (Cache Storage). Jobs, items and photos live in
 // IndexedDB, which this worker never touches.
-const CACHE = "snap-inventory-v2";
+const CACHE = "snap-inventory-v3";
 const SHELL = ["/", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png"];
 
 self.addEventListener("install", (event) => {

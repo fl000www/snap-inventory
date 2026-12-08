@@ -63,13 +63,20 @@ export async function photoFile(p: GalleryPhoto): Promise<File | null> {
   return blob ? new File([blob], p.fileName, { type: blob.type || "image/jpeg" }) : null;
 }
 
-export async function buildPhotosZip(photos: GalleryPhoto[], onProgress?: (done: number, total: number) => void) {
+export async function buildPhotosZip(
+  photos: GalleryPhoto[],
+  onProgress?: (done: number, total: number) => void,
+  /** Optional folder inside the ZIP for each photo (e.g. the job name). */
+  folderFor?: (p: GalleryPhoto) => string,
+) {
   const { zipSync } = await import("fflate");
   const entries: Record<string, [Uint8Array, { level: 0 }]> = {};
   let done = 0;
   for (const p of photos) {
     const blob = await getPhotoBlob(p.photoId);
-    if (blob) entries[p.fileName] = [new Uint8Array(await blob.arrayBuffer()), { level: 0 }];
+    const folder = folderFor?.(p);
+    const path = folder ? `${folder}/${p.fileName}` : p.fileName;
+    if (blob) entries[path] = [new Uint8Array(await blob.arrayBuffer()), { level: 0 }];
     onProgress?.(++done, photos.length);
   }
   const zipped = zipSync(entries);

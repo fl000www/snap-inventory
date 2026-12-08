@@ -43,6 +43,10 @@ export interface Item {
   error?: string;
   aiSource?: AiSource;
   edited?: boolean;
+  /** Set when the user saves the item editor (name, details, prices or room). Same meaning as `edited`. */
+  userEdited?: boolean;
+  /** 2 = analyzed with the center-focus + same-item prompt (v2 of the app). Missing = older analysis. */
+  analysisVersion?: number;
   createdAt: number;
 }
 
@@ -103,4 +107,35 @@ export interface MergeCandidate {
   description: string;
   /** Small JPEG data URL of the candidate's main photo, when available. */
   thumb?: string;
+}
+
+export type BackupKind = "reanalyze" | "clear-prices";
+
+/** Snapshot kept so a bulk change can be undone. Never holds photos. */
+export interface Backup {
+  id: string;
+  kind: BackupKind;
+  /** Job rebuilt (reanalyze). Null for global actions (clear prices). */
+  jobId: string | null;
+  createdAt: number;
+  /** Re-analyze: the job's items before the rebuild. */
+  items?: Item[];
+  /** Clear prices: previous price values of each item that had one. */
+  prices?: { itemId: string; usedValue: number | null; newValue: number | null }[];
+}
+
+/** Progress of a job re-analysis. Staged new items stay here until the final swap. */
+export interface RebuildJob {
+  jobId: string;
+  backupId: string;
+  startedAt: number;
+  /** Photos to process, capture order. */
+  photoIds: string[];
+  /** Room each photo was assigned to before the rebuild. */
+  photoRooms: Record<string, string | null>;
+  nextIndex: number;
+  /** New item list built so far (in memory/persisted here, not in the live items store). */
+  staged: Item[];
+  attempts: number;
+  error?: string;
 }

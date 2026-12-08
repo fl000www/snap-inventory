@@ -101,6 +101,7 @@ function EditorBody({ item, onClose }: { item: Item; onClose: () => void }) {
         newValue: orig.trim() ? toNum(orig) : null,
         roomId: roomId || null,
         edited: true,
+        userEdited: true,
         status: item.status === "error" ? "done" : item.status,
         error: undefined,
       });

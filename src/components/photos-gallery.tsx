@@ -17,7 +17,7 @@ import {
 import { getPhotoBlob, useStore } from "@/lib/store";
 import type { Item, Job, Room } from "@/lib/types";
 
-function caption(p: GalleryPhoto, priced: boolean) {
+export function caption(p: GalleryPhoto, priced: boolean) {
   const names = p.items.map((i: Item) =>
     i.status === "done" ? i.name || "Unnamed item" : i.status === "error" ? "Couldn't analyze" : "Analyzing…",
   );
@@ -180,22 +180,29 @@ function useFullPhoto(photoId: string) {
   return full?.id === photoId ? full.url : thumb;
 }
 
-function PhotoViewer({
+export function PhotoViewer({
   photos,
   index,
   setIndex,
-  priced,
+  priced = true,
+  pricedFor,
+  extraCaption,
   onClose,
 }: {
   photos: GalleryPhoto[];
   index: number;
   setIndex: (i: number) => void;
-  priced: boolean;
+  priced?: boolean;
+  /** Price visibility for one photo (per-job setting); defaults to `priced`. */
+  pricedFor?: (p: GalleryPhoto) => boolean;
+  /** Extra caption line, e.g. the job name in the All photos view. */
+  extraCaption?: (p: GalleryPhoto) => string | null;
   onClose: () => void;
 }) {
   const p = photos[index];
   const src = useFullPhoto(p.photoId);
-  const c = caption(p, priced);
+  const c = caption(p, pricedFor ? pricedFor(p) : priced);
+  const extra = extraCaption?.(p) ?? null;
   const total = photos.length;
   const touch = useRef<{ x: number; y: number } | null>(null);
   const [dx, setDx] = useState(0);
@@ -301,6 +308,7 @@ function PhotoViewer({
       </div>
 
       <div className="pb-safe px-4 pt-3 pb-4" data-testid="photo-caption">
+        {extra && <p className="text-sm font-medium text-white/80">{extra}</p>}
         <p className="text-sm text-white/70">
           {p.number} · {c.room}
         </p>

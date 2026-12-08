@@ -2,10 +2,11 @@
 
 import { useSyncExternalStore } from "react";
 import { getDb } from "./db";
+import { ANALYSIS_VERSION, loadBackups, loadRebuilds, pumpRebuilds } from "./rebuild";
 import { prettyDate, todayIso } from "./format";
 import { blobToDataUrl, orderImportFiles, processImage } from "./image";
 import { loadAiSettings } from "./settings";
-import { itemPhotoIds, type AnalyzeResponse, type Item, type Job, type MergeCandidate, type Photo, type Room } from "./types";
+import { itemPhotoIds, type Backup, type RebuildJob, type AnalyzeResponse, type Item, type Job, type MergeCandidate, type Photo, type Room } from "./types";
 
 export interface State {
   ready: boolean;
@@ -20,6 +21,10 @@ export interface State {
   importing: { done: number; total: number } | null;
   /** Item ids of the latest import batch, to show "Analyzing 3 of 12". */
   batch: string[];
+  /** Undo snapshots (re-analyze, clear prices), newest first. */
+  backups: Backup[];
+  /** Re-analyses in progress. */
+  rebuilds: RebuildJob[];
 }
 
 const initial: State = {
@@ -33,12 +38,14 @@ const initial: State = {
   online: true,
   importing: null,
   batch: [],
+  backups: [],
+  rebuilds: [],
 };
 
 let state: State = initial;
 const listeners = new Set<() => void>();
 
-function set(patch: Partial<State> | ((s: State) => Partial<State>)) {
+export function setState(patch: Partial<State> | ((s: State) => Partial<State>)) {
   state = { ...state, ...(typeof patch === "function" ? patch(state) : patch) };
   listeners.forEach((l) => l());
 }
@@ -95,6 +102,8 @@ export async function init() {
   // Ask the browser not to evict our data under storage pressure.
   navigator.storage?.persist?.().catch(() => {});
 
+  const [backups, rebuilds] = await Promise.all([loadBackups(), loadRebuilds()]);
+
   let current: { jobId: string | null; roomId: string | null } = { jobId: null, roomId: null };
   try {
     current = { ...current, ...JSON.parse(localStorage.getItem(CURRENT_KEY) || "{}") };
@@ -102,7 +111,7 @@ export async function init() {
   const jobId = jobs.some((j) => j.id === current.jobId) ? current.jobId : null;
   const roomId = rooms.some((r) => r.id === current.roomId && r.jobId === jobId) ? current.roomId : null;
 
-  set({
+  setState({
     ready: true,
     jobs: jobs.sort((a, b) => b.createdAt - a.createdAt),
     rooms: rooms.sort((a, b) => a.createdAt - b.createdAt),
@@ -111,15 +120,19 @@ export async function init() {
     currentJobId: jobId,
     currentRoomId: roomId,
     online: navigator.onLine,
+    backups,
+    rebuilds,
   });
 
   window.addEventListener("online", () => {
-    set({ online: true });
+    setState({ online: true });
     backoff.clear();
     pump();
+    pumpRebuilds();
   });
-  window.addEventListener("offline", () => set({ online: false }));
+  window.addEventListener("offline", () => setState({ online: false }));
   pump();
+  pumpRebuilds();
 }
 
 /* ---------------- Jobs ---------------- */
@@ -135,7 +148,7 @@ export async function createJob(input: { name: string; address?: string; date?: 
     updatedAt: now,
   };
   await (await getDb()).put("jobs", job);
-  set((s) => ({ jobs: [job, ...s.jobs], currentJobId: job.id, currentRoomId: null }));
+  setState((s) => ({ jobs: [job, ...s.jobs], currentJobId: job.id, currentRoomId: null }));
   persistCurrent();
   return job;
 }
@@ -145,7 +158,7 @@ export async function updateJob(id: string, patch: Partial<Omit<Job, "id">>) {
   if (!job) return;
   const next = { ...job, ...patch, updatedAt: Date.now() };
   await (await getDb()).put("jobs", next);
-  set((s) => ({ jobs: s.jobs.map((j) => (j.id === id ? next : j)) }));
+  setState((s) => ({ jobs: s.jobs.map((j) => (j.id === id ? next : j)) }));
 }
 
 export async function deleteJob(id: string) {
@@ -158,7 +171,7 @@ export async function deleteJob(id: string) {
     await tx.objectStore("photos").delete(key);
   }
   await tx.done;
-  set((s) => ({
+  setState((s) => ({
     jobs: s.jobs.filter((j) => j.id !== id),
     rooms: s.rooms.filter((r) => r.jobId !== id),
     items: s.items.filter((i) => i.jobId !== id),
@@ -169,7 +182,7 @@ export async function deleteJob(id: string) {
 }
 
 export function selectJob(id: string) {
-  set({ currentJobId: id, currentRoomId: null });
+  setState({ currentJobId: id, currentRoomId: null });
   persistCurrent();
 }
 
@@ -196,7 +209,7 @@ export async function ensureJob(): Promise<Job> {
 export async function createRoom(jobId: string, name: string) {
   const room: Room = { id: uid(), jobId, name: name.trim() || "Room", createdAt: Date.now() };
   await (await getDb()).put("rooms", room);
-  set((s) => ({ rooms: [...s.rooms, room] }));
+  setState((s) => ({ rooms: [...s.rooms, room] }));
   return room;
 }
 
@@ -205,7 +218,7 @@ export async function renameRoom(id: string, name: string) {
   if (!room || !name.trim()) return;
   const next = { ...room, name: name.trim() };
   await (await getDb()).put("rooms", next);
-  set((s) => ({ rooms: s.rooms.map((r) => (r.id === id ? next : r)) }));
+  setState((s) => ({ rooms: s.rooms.map((r) => (r.id === id ? next : r)) }));
 }
 
 export async function deleteRoom(id: string) {
@@ -215,7 +228,7 @@ export async function deleteRoom(id: string) {
   await tx.objectStore("rooms").delete(id);
   for (const i of moved) await tx.objectStore("items").put(i);
   await tx.done;
-  set((s) => ({
+  setState((s) => ({
     rooms: s.rooms.filter((r) => r.id !== id),
     items: s.items.map((i) => (i.roomId === id ? { ...i, roomId: null } : i)),
     currentRoomId: s.currentRoomId === id ? null : s.currentRoomId,
@@ -224,7 +237,7 @@ export async function deleteRoom(id: string) {
 }
 
 export function selectRoom(id: string | null) {
-  set({ currentRoomId: id });
+  setState({ currentRoomId: id });
   persistCurrent();
 }
 
@@ -255,14 +268,14 @@ export async function addPhoto(source: Blob | HTMLCanvasElement, opts: { created
   await tx.objectStore("photos").put(photo);
   await tx.objectStore("items").put(item);
   await tx.done;
-  set((s) => ({ items: [...s.items, item], thumbs: { ...s.thumbs, [photo.id]: photo.thumb } }));
+  setState((s) => ({ items: [...s.items, item], thumbs: { ...s.thumbs, [photo.id]: photo.thumb } }));
   pump();
   return item;
 }
 
 async function writeItem(item: Item) {
   await (await getDb()).put("items", item);
-  set((s) => ({ items: s.items.map((i) => (i.id === item.id ? item : i)) }));
+  setState((s) => ({ items: s.items.map((i) => (i.id === item.id ? item : i)) }));
 }
 
 export async function updateItem(id: string, patch: Partial<Item>) {
@@ -289,7 +302,7 @@ export async function addManualItem(jobId: string, roomId: string | null) {
     createdAt: Date.now(),
   };
   await (await getDb()).put("items", item);
-  set((s) => ({ items: [...s.items, item] }));
+  setState((s) => ({ items: [...s.items, item] }));
   return item;
 }
 
@@ -302,7 +315,7 @@ export async function deleteItem(id: string) {
     (pid) => !state.items.some((i) => i.id !== id && itemPhotoIds(i).includes(pid)),
   );
   for (const pid of unused) await db.delete("photos", pid);
-  set((s) => {
+  setState((s) => {
     const thumbs = { ...s.thumbs };
     for (const pid of unused) delete thumbs[pid];
     return { items: s.items.filter((i) => i.id !== id), thumbs };
@@ -327,7 +340,7 @@ export async function reanalyzePhoto(photoId: string) {
   for (const r of rest) {
     await (await getDb()).delete("items", r.id);
   }
-  set((s) => ({ items: s.items.filter((i) => !rest.some((r) => r.id === i.id)) }));
+  setState((s) => ({ items: s.items.filter((i) => !rest.some((r) => r.id === i.id)) }));
   await updateItem(keep.id, {
     skipMerge: true,
     status: "pending",
@@ -361,7 +374,7 @@ export async function mergeItems(targetId: string, sourceIds: string[]) {
   for (const src of sources) await tx.store.delete(src.id);
   await tx.done;
   const gone = new Set(sources.map((x) => x.id));
-  set((s) => ({ items: s.items.filter((i) => !gone.has(i.id)).map((i) => (i.id === next.id ? next : i)) }));
+  setState((s) => ({ items: s.items.filter((i) => !gone.has(i.id)).map((i) => (i.id === next.id ? next : i)) }));
   return next;
 }
 
@@ -394,7 +407,7 @@ export async function splitPhoto(itemId: string, photoId: string) {
   await tx.store.put(updated);
   await tx.store.put(created);
   await tx.done;
-  set((s) => {
+  setState((s) => {
     const items = s.items.map((i) => (i.id === updated.id ? updated : i));
     items.splice(items.findIndex((i) => i.id === updated.id) + 1, 0, created);
     return { items };
@@ -418,7 +431,7 @@ export async function clearJobPrices(jobId: string) {
   for (const i of changed) await tx.store.put(i);
   await tx.done;
   const byId = new Map(changed.map((i) => [i.id, i]));
-  set((s) => ({ items: s.items.map((i) => byId.get(i.id) ?? i) }));
+  setState((s) => ({ items: s.items.map((i) => byId.get(i.id) ?? i) }));
   return changed.length;
 }
 
@@ -429,7 +442,7 @@ export async function importPhotos(files: File[]) {
   const ordered = await orderImportFiles(files);
   const failed: string[] = [];
   const ids: string[] = [];
-  set({ importing: { done: 0, total: ordered.length }, batch: [] });
+  setState({ importing: { done: 0, total: ordered.length }, batch: [] });
   const base = Date.now();
   try {
     for (let n = 0; n < ordered.length; n++) {
@@ -437,23 +450,26 @@ export async function importPhotos(files: File[]) {
       try {
         const item = await addPhoto(f, { createdAt: base + n });
         ids.push(item.id);
-        set((s) => ({ batch: [...s.batch, item.id] }));
+        setState((s) => ({ batch: [...s.batch, item.id] }));
       } catch (err) {
         console.error("import failed", f.name, err);
         failed.push(f.name || `photo ${n + 1}`);
       }
-      set({ importing: { done: n + 1, total: ordered.length } });
+      setState({ importing: { done: n + 1, total: ordered.length } });
     }
   } finally {
-    set({ importing: null });
+    setState({ importing: null });
   }
   return { added: ids.length, failed };
 }
 
 export async function deleteAllData() {
   const db = await getDb();
-  await Promise.all((["jobs", "rooms", "items", "photos"] as const).map((s) => db.clear(s)));
-  set({ jobs: [], rooms: [], items: [], thumbs: {}, currentJobId: null, currentRoomId: null });
+  const stores = (["jobs", "rooms", "items", "photos", "backups", "rebuilds"] as const).filter((n) =>
+    db.objectStoreNames.contains(n),
+  );
+  await Promise.all(stores.map((s) => db.clear(s)));
+  setState({ jobs: [], rooms: [], items: [], thumbs: {}, currentJobId: null, currentRoomId: null });
   persistCurrent();
 }
 
@@ -480,6 +496,7 @@ function pump() {
         i.photoId &&
         !inflight.has(i.id) &&
         !busyJobs.has(i.jobId) &&
+        !state.rebuilds.some((r) => r.jobId === i.jobId) &&
         (backoff.get(i.id) ?? 0) <= now,
     );
     if (!next) return;
@@ -581,6 +598,7 @@ async function analyze(item: Item) {
       status: "done",
       error: undefined,
       aiSource: result.source,
+      analysisVersion: ANALYSIS_VERSION,
     });
     const [first, ...others] = lines;
     // The room may have been changed while the photo was in flight; keep the user's choice.
@@ -591,7 +609,7 @@ async function analyze(item: Item) {
       const tx = db.transaction("items", "readwrite");
       for (const e of extras) await tx.store.put(e);
       await tx.done;
-      set((s) => {
+      setState((s) => {
         const idx = s.items.findIndex((i) => i.id === current.id);
         const items = [...s.items];
         items.splice(idx + 1, 0, ...extras);

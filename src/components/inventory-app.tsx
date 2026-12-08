@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Briefcase, Camera, ClipboardList, Loader2, Settings, WifiOff } from "lucide-react";
+import { Briefcase, Camera, ClipboardList, Images, Loader2, Settings, WifiOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { init, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
+import { AllPhotosView } from "./all-photos-view";
 import { CaptureView } from "./capture-view";
 import { ItemEditor } from "./item-editor";
 import { JobsView } from "./jobs-view";
@@ -12,7 +13,7 @@ import { ListView } from "./list-view";
 import { SettingsSheet } from "./settings-sheet";
 import { useCurrentJob } from "./shared";
 
-type Tab = "shoot" | "list" | "jobs";
+type Tab = "shoot" | "list" | "photos" | "jobs";
 
 export function InventoryApp() {
   const ready = useStore((s) => s.ready);
@@ -61,17 +62,20 @@ export function InventoryApp() {
           <CaptureView onEdit={setEditing} onOpenJobs={() => setTab("jobs")} />
         ) : tab === "list" ? (
           <ListView onEdit={setEditing} onShoot={() => setTab("shoot")} />
+        ) : tab === "photos" ? (
+          <AllPhotosView />
         ) : (
           <JobsView onOpenJob={() => setTab("list")} />
         )}
       </main>
 
       <nav className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t bg-background/95 backdrop-blur">
-        <div className="mx-auto grid h-20 max-w-xl grid-cols-3">
+        <div className="mx-auto grid h-20 max-w-xl grid-cols-4">
           {(
             [
               { id: "shoot", label: "Shoot", icon: Camera },
               { id: "list", label: "List", icon: ClipboardList, badge: pending },
+              { id: "photos", label: "Photos", icon: Images },
               { id: "jobs", label: "Jobs", icon: Briefcase },
             ] as const
           ).map((t) => (

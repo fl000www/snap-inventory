@@ -56,6 +56,12 @@ function hash(s: string) {
   return h >>> 0;
 }
 
+/** Test hook: demo mode can simulate "same item" answers via ?mockSameAs=1 (first listed candidate). */
+export function mockSameAs(candidates: { id: string }[]): string | null {
+  if (typeof process === "undefined" || process.env.MOCK_SAME_AS !== "1" || !candidates.length) return null;
+  return candidates[0].id;
+}
+
 export async function mockAnalyze(dataUrl: string): Promise<AnalyzedItem[]> {
   await new Promise((r) => setTimeout(r, 900 + Math.random() * 1200));
   // Mirrors the real prompt's "main subject only" behaviour: one line per photo.

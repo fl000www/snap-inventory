@@ -1,15 +1,17 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
-import type { Item, Job, Photo, Room } from "./types";
+import type { Backup, Item, Job, Photo, RebuildJob, Room } from "./types";
 
 interface InventoryDB extends DBSchema {
   jobs: { key: string; value: Job };
   rooms: { key: string; value: Room; indexes: { jobId: string } };
   items: { key: string; value: Item; indexes: { jobId: string; photoId: string } };
   photos: { key: string; value: Photo; indexes: { jobId: string } };
+  backups: { key: string; value: Backup; indexes: { jobId: string } };
+  rebuilds: { key: string; value: RebuildJob };
 }
 
 export const DB_NAME = "room-inventory";
-export const DB_VERSION = 2;
+export const DB_VERSION = 3;
 
 let dbPromise: Promise<IDBPDatabase<InventoryDB>> | null = null;
 
@@ -31,6 +33,14 @@ function open(version?: number) {
         items.createIndex("photoId", "photoId");
         const photos = db.createObjectStore("photos", { keyPath: "id" });
         photos.createIndex("jobId", "jobId");
+      }
+      if (oldVersion < 3) {
+        // v3 adds undo snapshots and re-analysis progress. Existing stores are untouched.
+        if (!db.objectStoreNames.contains("backups")) {
+          const backups = db.createObjectStore("backups", { keyPath: "id" });
+          backups.createIndex("jobId", "jobId");
+        }
+        if (!db.objectStoreNames.contains("rebuilds")) db.createObjectStore("rebuilds", { keyPath: "jobId" });
       }
       if (oldVersion >= 1 && oldVersion < 2) {
         let cursor = await tx.objectStore("items").openCursor();

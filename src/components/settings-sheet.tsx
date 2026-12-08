@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { CheckCircle2, Eye, EyeOff, Monitor, Moon, Sun, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { CheckCircle2, CircleDollarSign, Eye, EyeOff, Monitor, Moon, Sun, Undo2, X } from "lucide-react";
 import { useTheme } from "next-themes";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -16,7 +16,8 @@ import {
   type CameraMode,
   type ClientAiSettings,
 } from "@/lib/settings";
-import { deleteAllData } from "@/lib/store";
+import { deleteAllData, useStore } from "@/lib/store";
+import { clearAllPrices, priceClearStats, undoClearPrices } from "@/lib/rebuild";
 import { cn } from "@/lib/utils";
 import { ConfirmDialog } from "./shared";
 
@@ -80,6 +81,13 @@ function SettingsBody() {
   const [status, setStatus] = useState<ServerStatus | null>(null);
   const [usage, setUsage] = useState<string | null>(null);
   const [confirmWipe, setConfirmWipe] = useState(false);
+  const [confirmPrices, setConfirmPrices] = useState(false);
+  const [confirmUndoPrices, setConfirmUndoPrices] = useState(false);
+  const backups = useStore((s) => s.backups);
+  const priceUndo = backups.find((b) => b.kind === "clear-prices") ?? null;
+  const allItems = useStore((s) => s.items);
+  const allJobs = useStore((s) => s.jobs);
+  const priceStats = useMemo(() => priceClearStats(), [allItems, allJobs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     fetch("/api/analyze")
@@ -218,10 +226,46 @@ function SettingsBody() {
       <section className="grid gap-2">
         <Label className="text-base">Data</Label>
         {usage && <p className="text-sm text-muted-foreground">{usage}</p>}
+        <Button variant="outline" className="h-12 text-base" onClick={() => setConfirmPrices(true)} data-testid="clear-all-prices">
+          <CircleDollarSign className="size-5" /> Clear prices in all jobs
+        </Button>
+        {priceUndo && (
+          <Button variant="ghost" className="h-11 text-base" onClick={() => setConfirmUndoPrices(true)} data-testid="undo-clear-prices">
+            <Undo2 className="size-5" /> Undo clear prices ({priceUndo.prices?.length ?? 0} items)
+          </Button>
+        )}
         <Button variant="destructive" className="h-12 text-base" onClick={() => setConfirmWipe(true)}>
           Delete all jobs and photos
         </Button>
       </section>
+
+      <ConfirmDialog
+        open={confirmPrices}
+        onOpenChange={setConfirmPrices}
+        title="Clear prices in all jobs?"
+        description={
+          priceStats.items
+            ? `This empties the used and original prices on ${priceStats.items} item${priceStats.items === 1 ? "" : "s"} in ${priceStats.jobs} job${priceStats.jobs === 1 ? "" : "s"}. Photos, items, names, rooms and jobs are not changed. The old prices are backed up so you can undo.`
+            : "There are no prices to clear."
+        }
+        confirmLabel="Clear prices"
+        onConfirm={async () => {
+          const r = await clearAllPrices();
+          toast.success(r.items ? `Cleared prices on ${r.items} item${r.items === 1 ? "" : "s"} in ${r.jobs} job${r.jobs === 1 ? "" : "s"}` : "No prices to clear");
+        }}
+      />
+      <ConfirmDialog
+        open={confirmUndoPrices}
+        onOpenChange={setConfirmUndoPrices}
+        title="Undo clear prices?"
+        description="Puts back the prices that were cleared. Items you priced again since then keep their new prices."
+        confirmLabel="Undo"
+        onConfirm={async () => {
+          if (!priceUndo) return;
+          const n = await undoClearPrices(priceUndo.id);
+          toast.success(`Restored prices on ${n} item${n === 1 ? "" : "s"}`);
+        }}
+      />
 
       <ConfirmDialog
         open={confirmWipe}
