@@ -103,7 +103,7 @@ with sync_playwright() as pw:
     page.get_by_test_id("tab-list").wait_for()
     time.sleep(1.5)
     up = page.evaluate(DUMP)
-    check("v1 -> v3 upgrade", up["version"] == 3 and "backups" in up["stores"] and "rebuilds" in up["stores"], str(up["stores"]))
+    check("v1 -> current upgrade", up["version"] >= 3 and "backups" in up["stores"] and "rebuilds" in up["stores"], str(up["stores"]))
     strip = lambda its: sorted([{k:v for k,v in i.items() if k!="photoIds"} for i in its], key=lambda i:i["id"])
     check("upgrade keeps jobs/rooms/items/photos", up["jobs"]==before["jobs"] and up["rooms"]==before["rooms"] and up["photos"]==before["photos"] and strip(up["items"])==strip(before["items"]))
 

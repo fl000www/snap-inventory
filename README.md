@@ -21,6 +21,21 @@ Everything is editable afterwards. Totals are kept per room and per job, and the
   and analyzed automatically when the phone is back online. Failed analyses show a Retry button.
 - **Local-first.** Jobs, rooms, items and photos are stored in IndexedDB on the device. No account is
   needed, and data survives reloads and app restarts.
+- **Job Photos (site documentation).** The **Job Photos** tab is for abatement jobsite photos (before,
+  containment/setup, during, after/clearance). They're uploaded to the server instead of filling the
+  phone:
+  - **Capture:** the in-app camera (or the phone camera through `capture="environment"`) never saves
+    to the Camera Roll. Each photo is resized to 1920 px and compressed to JPEG on the phone before
+    upload (typically 100–500 KB).
+  - **Sticky selectors:** job, room/area and stage stay set from shot to shot.
+  - **Stamp:** an optional date, time and job-address stamp in the bottom-right corner. It's on by
+    default.
+  - **Markup and notes:** draw, arrow and circle markup, plus a note field (keyboard dictation works).
+  - **Offline queue:** with no signal, compressed photos wait in IndexedDB with a pending badge. They
+    upload when the connection returns, and each local copy is deleted as soon as the server confirms
+    it. Thumbnails stay on the phone.
+  - **Exports:** a **PDF photo report** grouped by room and stage, with timestamps and notes, and a
+    **ZIP** with Room/Stage folders plus a notes CSV.
 - **Large touch targets** that work with gloves, plus light, dark and auto themes.
 - **Installable PWA.** It has a manifest and a service worker that caches the app shell, so the app
   opens and can capture photos offline. It installs as a standalone Home Screen app on iOS 15.4 and
@@ -59,7 +74,12 @@ Production build: `npm run build && npm start`.
 | `AI_MODEL` | Optional model override, e.g. `gpt-4.1`, `gpt-4o-mini`, `grok-4`. It must accept images and `response_format: json_schema`. |
 | `AI_BASE_URL` | Optional OpenAI-compatible base URL (e.g. a proxy or gateway). `/chat/completions` is appended. |
 
-The server keys are only read inside the API route.
+| `BLOB_READ_WRITE_TOKEN` / `BLOB_STORE_ID` | Job Photos go to this Vercel Blob store (use a **private** store). Set automatically when you connect a Blob store to the project. |
+| `JOB_PHOTOS_STORAGE` | Optional: `blob` or `disk`, to force where Job Photos are stored. |
+| `JOB_PHOTOS_DIR` | Disk storage folder when no Blob store is connected (default `.data/`). Only for a server you run yourself. On Vercel, connect a Blob store instead. |
+| `JOB_PHOTOS_TOKEN` | Optional crew upload code. When set, uploads and downloads need it, and crews enter it once in **Settings → Job photo storage**. |
+
+The server keys are only read inside the API routes.
 
 **Bring your own key.** If the server has no key, each user can paste their own OpenAI or xAI key in
 **Settings → AI analysis**. That key is stored only in the browser (localStorage) and is sent with
@@ -71,7 +91,10 @@ storing it. When a server key is set, it always takes precedence.
 1. Push this repo to GitHub, GitLab or Bitbucket.
 2. In Vercel, click **Add New → Project**, import the repo, and keep the detected Next.js defaults.
 3. Under **Settings → Environment Variables**, add `OPENAI_API_KEY` (or `XAI_API_KEY`).
-4. Deploy. Vercel serves the app over HTTPS, which the in-app camera and PWA install both require.
+4. For Job Photos, open **Storage → Create → Blob**, choose **Private** access, and connect it to the
+   project. Optionally add `JOB_PHOTOS_TOKEN`. Without a Blob store, Job Photos stay queued on the
+   phones, and Settings says storage isn't set up.
+5. Deploy. Vercel serves the app over HTTPS, which the in-app camera and PWA install both require.
 
 Or from the CLI: `npx vercel` then `npx vercel env add OPENAI_API_KEY` and `npx vercel --prod`.
 
@@ -104,6 +127,11 @@ Shoot ─▶ resize to 1280px JPEG + 320px thumbnail ─▶ IndexedDB (photo + "
 - `src/lib/store.ts`: app state, IndexedDB persistence, and the analysis queue
 - `src/lib/ai/`: prompt, JSON schema, provider calls, demo responses
 - `src/lib/export.ts`: PDF, Excel and CSV generation (runs on the device, so it works offline)
+- `src/lib/job-photos/`: Job Photos client store and upload queue (`store.ts`), on-device
+  compression, stamp and markup (`image.ts`), PDF/ZIP export (`export.ts`), and server storage
+  (`storage.ts`, Vercel Blob or disk)
+- `src/app/api/job-photos/`: upload (`POST`), status (`GET`), and per-photo
+  `GET` / `PATCH` / `DELETE`
 - `src/components/`: the Shoot, List and Jobs screens, the camera overlay, item editor and settings
 - `public/sw.js`: app-shell service worker
 
