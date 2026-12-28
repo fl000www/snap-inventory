@@ -1,13 +1,13 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import { getDb } from "./db";
+import { getDb, hasPreStartStore } from "./db";
 import { ANALYSIS_VERSION, loadBackups, loadRebuilds, pumpRebuilds } from "./rebuild";
 import { mergeItemsSafe } from "./disposition";
 import { prettyDate, todayIso } from "./format";
-import { blobToDataUrl, orderImportFiles, processImage } from "./image";
+import { blobToDataUrl, orderImportFiles, processImage, readExifDate } from "./image";
 import { loadAiSettings } from "./settings";
-import { itemPhotoIds, type Backup, type RebuildJob, type AnalyzeResponse, type Item, type Job, type MergeCandidate, type Photo, type Room } from "./types";
+import { itemPhotoIds, type Backup, type RebuildJob, type AnalyzeResponse, type Item, type Job, type MergeCandidate, type Photo, type PreStartPhoto, type PreStartPhotoMeta, type Room } from "./types";
 
 export interface State {
   ready: boolean;
@@ -26,6 +26,10 @@ export interface State {
   backups: Backup[];
   /** Re-analyses in progress. */
   rebuilds: RebuildJob[];
+  /** Pre-Start jobsite photos of every job (metadata only), oldest first. */
+  preStart: PreStartPhotoMeta[];
+  /** Pre-Start import in progress. */
+  preStartImporting: { done: number; total: number } | null;
 }
 
 const initial: State = {
@@ -41,6 +45,8 @@ const initial: State = {
   batch: [],
   backups: [],
   rebuilds: [],
+  preStart: [],
+  preStartImporting: null,
 };
 
 let state: State = initial;
@@ -104,6 +110,16 @@ export async function init() {
   navigator.storage?.persist?.().catch(() => {});
 
   const [backups, rebuilds] = await Promise.all([loadBackups(), loadRebuilds()]);
+  const preStart: PreStartPhotoMeta[] = [];
+  if (await hasPreStartStore()) {
+    for (const p of await db.getAll("preStartPhotos")) {
+      const { blob: _blob, ...meta } = p;
+      void _blob;
+      preStart.push(meta);
+      thumbs[p.id] = p.thumb;
+    }
+    preStart.sort((a, b) => a.takenAt - b.takenAt || a.createdAt - b.createdAt);
+  }
 
   let current: { jobId: string | null; roomId: string | null } = { jobId: null, roomId: null };
   try {
@@ -123,6 +139,7 @@ export async function init() {
     online: navigator.onLine,
     backups,
     rebuilds,
+    preStart,
   });
 
   window.addEventListener("online", () => {
@@ -164,18 +181,26 @@ export async function updateJob(id: string, patch: Partial<Omit<Job, "id">>) {
 
 export async function deleteJob(id: string) {
   const db = await getDb();
-  const tx = db.transaction(["jobs", "rooms", "items", "photos"], "readwrite");
+  const stores: ("jobs" | "rooms" | "items" | "photos" | "preStartPhotos")[] = ["jobs", "rooms", "items", "photos"];
+  if (db.objectStoreNames.contains("preStartPhotos")) stores.push("preStartPhotos");
+  const tx = db.transaction(stores, "readwrite");
   await tx.objectStore("jobs").delete(id);
   for (const r of state.rooms.filter((r) => r.jobId === id)) await tx.objectStore("rooms").delete(r.id);
   for (const i of state.items.filter((i) => i.jobId === id)) await tx.objectStore("items").delete(i.id);
   for (const key of await tx.objectStore("photos").index("jobId").getAllKeys(id)) {
     await tx.objectStore("photos").delete(key);
   }
+  if (stores.includes("preStartPhotos")) {
+    for (const key of await tx.objectStore("preStartPhotos").index("jobId").getAllKeys(id)) {
+      await tx.objectStore("preStartPhotos").delete(key);
+    }
+  }
   await tx.done;
   setState((s) => ({
     jobs: s.jobs.filter((j) => j.id !== id),
     rooms: s.rooms.filter((r) => r.jobId !== id),
     items: s.items.filter((i) => i.jobId !== id),
+    preStart: s.preStart.filter((p) => p.jobId !== id),
     currentJobId: s.currentJobId === id ? null : s.currentJobId,
     currentRoomId: s.currentJobId === id ? null : s.currentRoomId,
   }));
@@ -466,12 +491,179 @@ export async function importPhotos(files: File[]) {
 
 export async function deleteAllData() {
   const db = await getDb();
-  const stores = (["jobs", "rooms", "items", "photos", "backups", "rebuilds"] as const).filter((n) =>
+  const stores = (["jobs", "rooms", "items", "photos", "backups", "rebuilds", "preStartPhotos"] as const).filter((n) =>
     db.objectStoreNames.contains(n),
   );
   await Promise.all(stores.map((s) => db.clear(s)));
-  setState({ jobs: [], rooms: [], items: [], thumbs: {}, currentJobId: null, currentRoomId: null });
+  setState({ jobs: [], rooms: [], items: [], thumbs: {}, currentJobId: null, currentRoomId: null, preStart: [] });
   persistCurrent();
+}
+
+
+/* ---------------- Pre-Start photos (jobsite before work starts) ---------------- */
+
+const byTaken = (a: PreStartPhotoMeta, b: PreStartPhotoMeta) => a.takenAt - b.takenAt || a.createdAt - b.createdAt;
+
+async function putPreStart(jobId: string, source: Blob | HTMLCanvasElement, takenAt: number, createdAt: number) {
+  if (!(await hasPreStartStore())) throw new Error("Pre-Start storage isn't available. Close other tabs of the app and reload.");
+  const processed = await processImage(source);
+  const photo: PreStartPhoto = {
+    id: uid(),
+    jobId,
+    blob: processed.blob,
+    thumb: processed.thumb,
+    createdAt,
+    takenAt,
+    note: "",
+  };
+  await (await getDb()).put("preStartPhotos", photo);
+  const { blob: _blob, ...meta } = photo;
+  void _blob;
+  setState((s) => ({ preStart: [...s.preStart, meta].sort(byTaken), thumbs: { ...s.thumbs, [photo.id]: photo.thumb } }));
+  return meta;
+}
+
+/** Save one camera shot (in-app camera frame or phone camera photo) as a Pre-Start photo of the job. */
+export async function addPreStartShot(jobId: string, source: Blob | HTMLCanvasElement) {
+  const now = Date.now();
+  const exif = source instanceof Blob ? await readExifDate(source) : null;
+  return putPreStart(jobId, source, exif ?? now, now);
+}
+
+/** Import several photos from the camera roll into Pre-Start, ordered by EXIF capture date like inventory imports. */
+export async function importPreStartPhotos(jobId: string, files: File[]) {
+  if (!files.length) return { added: 0, failed: [] as string[] };
+  const ordered = await orderImportFiles(files);
+  const failed: string[] = [];
+  let added = 0;
+  setState({ preStartImporting: { done: 0, total: ordered.length } });
+  const base = Date.now();
+  try {
+    for (let n = 0; n < ordered.length; n++) {
+      const f = ordered[n];
+      try {
+        const exif = await readExifDate(f);
+        await putPreStart(jobId, f, exif ?? f.lastModified ?? base + n, base + n);
+        added++;
+      } catch (err) {
+        console.error("pre-start import failed", f.name, err);
+        failed.push(f.name || `photo ${n + 1}`);
+      }
+      setState({ preStartImporting: { done: n + 1, total: ordered.length } });
+    }
+  } finally {
+    setState({ preStartImporting: null });
+  }
+  return { added, failed };
+}
+
+export async function updatePreStartNote(id: string, note: string) {
+  if (!(await hasPreStartStore())) return;
+  const db = await getDb();
+  const rec = await db.get("preStartPhotos", id);
+  if (!rec) return;
+  await db.put("preStartPhotos", { ...rec, note: note.trim().slice(0, 200) });
+  setState((s) => ({ preStart: s.preStart.map((p) => (p.id === id ? { ...p, note: note.trim().slice(0, 200) } : p)) }));
+}
+
+export async function deletePreStartPhotos(ids: string[]) {
+  if (!ids.length || !(await hasPreStartStore())) return;
+  const db = await getDb();
+  const tx = db.transaction("preStartPhotos", "readwrite");
+  for (const id of ids) await tx.store.delete(id);
+  await tx.done;
+  const gone = new Set(ids);
+  setState((s) => {
+    const thumbs = { ...s.thumbs };
+    for (const id of ids) delete thumbs[id];
+    return { preStart: s.preStart.filter((p) => !gone.has(p.id)), thumbs };
+  });
+}
+
+export async function getPreStartBlob(id: string) {
+  if (!(await hasPreStartStore())) return null;
+  return (await (await getDb()).get("preStartPhotos", id))?.blob ?? null;
+}
+
+/** Turn a Pre-Start photo into a normal inventory photo (queued for AI) and remove it from Pre-Start. */
+export async function movePreStartToInventory(id: string) {
+  if (!(await hasPreStartStore())) return null;
+  const db = await getDb();
+  const rec = await db.get("preStartPhotos", id);
+  if (!rec) return null;
+  const photo: Photo = { id: uid(), jobId: rec.jobId, blob: rec.blob, thumb: rec.thumb, createdAt: Date.now() };
+  const item: Item = {
+    id: uid(),
+    jobId: rec.jobId,
+    roomId: null,
+    photoId: photo.id,
+    photoIds: [photo.id],
+    name: rec.note || "",
+    description: "",
+    category: "Other",
+    quantity: 1,
+    usedValue: null,
+    newValue: null,
+    status: "pending",
+    createdAt: photo.createdAt,
+  };
+  const tx = db.transaction(["photos", "items", "preStartPhotos"], "readwrite");
+  await tx.objectStore("photos").put(photo);
+  await tx.objectStore("items").put(item);
+  await tx.objectStore("preStartPhotos").delete(id);
+  await tx.done;
+  setState((s) => {
+    const thumbs = { ...s.thumbs, [photo.id]: photo.thumb };
+    delete thumbs[id];
+    return { items: [...s.items, item], preStart: s.preStart.filter((p) => p.id !== id), thumbs };
+  });
+  pump();
+  return item;
+}
+
+/**
+ * Move an inventory photo into Pre-Start. Only allowed when exactly one item line uses the photo:
+ * a single-photo line is removed, a multi-photo line just loses that photo. Returns false otherwise.
+ */
+export async function moveItemPhotoToPreStart(photoId: string) {
+  if (!(await hasPreStartStore())) return false;
+  const owners = state.items.filter((i) => itemPhotoIds(i).includes(photoId));
+  if (owners.length !== 1) return false;
+  const owner = owners[0];
+  const db = await getDb();
+  const src = await db.get("photos", photoId);
+  if (!src) return false;
+  const rec: PreStartPhoto = {
+    id: uid(),
+    jobId: src.jobId,
+    blob: src.blob,
+    thumb: src.thumb,
+    createdAt: Date.now(),
+    takenAt: src.createdAt,
+    note: "",
+  };
+  const ids = itemPhotoIds(owner);
+  const rest = ids.filter((p) => p !== photoId);
+  const tx = db.transaction(["photos", "items", "preStartPhotos"], "readwrite");
+  await tx.objectStore("preStartPhotos").put(rec);
+  await tx.objectStore("photos").delete(photoId);
+  if (rest.length) {
+    await tx.objectStore("items").put({ ...owner, photoIds: rest, photoId: owner.photoId === photoId ? rest[0] : owner.photoId });
+  } else {
+    await tx.objectStore("items").delete(owner.id);
+  }
+  await tx.done;
+  const { blob: _blob, ...meta } = rec;
+  void _blob;
+  setState((s) => {
+    const thumbs = { ...s.thumbs, [rec.id]: rec.thumb };
+    delete thumbs[photoId];
+    const items = rest.length
+      ? s.items.map((i) => (i.id === owner.id ? { ...i, photoIds: rest, photoId: i.photoId === photoId ? rest[0] : i.photoId } : i))
+      : s.items.filter((i) => i.id !== owner.id);
+    return { items, preStart: [...s.preStart, meta].sort(byTaken), thumbs };
+  });
+  return true;
 }
 
 /* ---------------- Background analysis queue ---------------- */

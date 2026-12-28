@@ -34,6 +34,8 @@ import { itemDisposition, type Disposition, type Item } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { ImportPhotosButton } from "./import-button";
 import { PhotosGallery } from "./photos-gallery";
+import { PreStartView } from "./prestart-view";
+import { preStartGallery } from "@/lib/photos";
 import { ReanalyzeConfirm, ReanalyzePanel } from "./reanalyze-panel";
 import { startReanalyzeJob } from "@/lib/rebuild";
 import { mergeItemsSafe, setDisposition } from "@/lib/disposition";
@@ -50,6 +52,8 @@ export function ListView({ onEdit, onShoot }: { onEdit: (id: string) => void; on
   const [deleteRoomId, setDeleteRoomId] = useState<string | null>(null);
   const [exporting, setExporting] = useState<string | null>(null);
   const [gallery, setGallery] = useState(false);
+  const [preStartOpen, setPreStartOpen] = useState(false);
+  const preStartAll = useStore((s) => s.preStart);
   const [confirmClear, setConfirmClear] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
@@ -84,7 +88,7 @@ export function ListView({ onEdit, onShoot }: { onEdit: (id: string) => void; on
   }
 
   const run = async (kind: string, fn: () => unknown) => {
-    if (!items.some((i) => i.status === "done")) {
+    if (!items.some((i) => i.status === "done") && !(kind === "pdf" && preStartPhotos.length)) {
       toast.error("No analyzed items to export yet.");
       return;
     }
@@ -99,7 +103,13 @@ export function ListView({ onEdit, onShoot }: { onEdit: (id: string) => void; on
       setExporting(null);
     }
   };
-  const data = { job, rooms, items, thumbs };
+  const preStartPhotos = preStartGallery(preStartAll.filter((p) => p.jobId === job.id)).map((g) => ({
+    thumb: thumbs[g.photoId] ?? "",
+    takenAt: g.takenAt ?? 0,
+    note: g.note ?? "",
+  }));
+  const preStartCount = preStartPhotos.length;
+  const data = { job, rooms, items, thumbs, preStart: preStartPhotos };
   const priced = job.includePrices !== false;
   const photoCount = new Set(items.flatMap((i) => (i.photoIds?.length ? i.photoIds : i.photoId ? [i.photoId] : []))).size;
   const toggleSelect = (id: string) =>
@@ -150,6 +160,14 @@ export function ListView({ onEdit, onShoot }: { onEdit: (id: string) => void; on
           </Button>
           <ImportPhotosButton className="h-12 px-2" label="Import photos" variant="secondary" testId="job-import" />
         </div>
+        <Button
+          variant="secondary"
+          className="mt-2 h-12 w-full text-base"
+          onClick={() => setPreStartOpen(true)}
+          data-testid="open-prestart"
+        >
+          <Camera className="size-5" /> Pre-Start photos{preStartCount ? " (" + preStartCount + ")" : ""}
+        </Button>
         <div className="mt-3 flex items-center gap-3 rounded-xl bg-muted/50 px-3 py-2">
           <CircleDollarSign className="size-5 shrink-0 text-muted-foreground" />
           <label htmlFor="include-prices" className="flex-1 text-base font-medium">
@@ -328,6 +346,7 @@ export function ListView({ onEdit, onShoot }: { onEdit: (id: string) => void; on
       )}
 
       {gallery && <PhotosGallery job={job} rooms={rooms} items={items} onClose={() => setGallery(false)} />}
+      {preStartOpen && <PreStartView job={job} onClose={() => setPreStartOpen(false)} />}
       <ConfirmDialog
         open={confirmClear}
         onOpenChange={setConfirmClear}

@@ -5,7 +5,8 @@ import { Check, Download, ListChecks, Loader2, Share2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { prettyDate, slug } from "@/lib/format";
-import { buildPhotosZip, canShareFiles, downloadBlob, galleryPhotos, photoFile, type GalleryPhoto } from "@/lib/photos";
+import { buildPhotosZip, canShareFiles, downloadBlob, galleryPhotos, photoFile, preStartGallery, PRESTART_FOLDER, type GalleryPhoto } from "@/lib/photos";
+import { PreStartBadge } from "./prestart-view";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { caption, PhotoViewer, SavedBadge } from "./photos-gallery";
@@ -32,6 +33,8 @@ export function AllPhotosView() {
   const rooms = useStore((s) => s.rooms);
   const items = useStore((s) => s.items);
   const thumbs = useStore((s) => s.thumbs);
+  const preStartAll = useStore((s) => s.preStart);
+  const [category, setCategory] = useState<"all" | "inventory" | "prestart">("all");
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [viewer, setViewer] = useState<number | null>(null);
@@ -44,7 +47,9 @@ export function AllPhotosView() {
       .map((job) => {
         const jobRooms = rooms.filter((r) => r.jobId === job.id);
         const jobItems = items.filter((i) => i.jobId === job.id);
-        const photos = galleryPhotos(jobRooms, jobItems).map((p) => ({
+        const inventory = galleryPhotos(jobRooms, jobItems);
+        const pre = preStartGallery(preStartAll.filter((p) => p.jobId === job.id));
+        const photos = [...(category === "prestart" ? [] : inventory), ...(category === "inventory" ? [] : pre)].map((p) => ({
           ...p,
           jobId: job.id,
           jobName: job.name,
@@ -54,10 +59,12 @@ export function AllPhotosView() {
         return { jobId: job.id, name: job.name, date: job.date, photos };
       })
       .filter((g) => g.photos.length);
-  }, [jobs, rooms, items]);
+  }, [jobs, rooms, items, preStartAll, category]);
 
   const all = useMemo(() => groups.flatMap((g) => g.photos), [groups]);
   const selectedEntries = all.filter((p) => selected.has(p.photoId));
+  const preStartCount = preStartAll.length;
+  const inventoryCount = useMemo(() => jobs.reduce((n, j) => n + galleryPhotos(rooms.filter((r) => r.jobId === j.id), items.filter((i) => i.jobId === j.id)).length, 0), [jobs, rooms, items]);
 
   const toggle = (id: string) =>
     setSelected((s) => {
@@ -95,7 +102,10 @@ export function AllPhotosView() {
       const used = new Map<string, number>();
       const folders = new Map<string, string>();
       for (const g of groups) if (g.photos.some((p) => selected.has(p.photoId))) folders.set(g.jobId, folderName(g, used));
-      const blob = await buildPhotosZip(selectedEntries, (d, t) => setBusy(`Packing ${d}/${t}`), (p) => folders.get((p as Entry).jobId) ?? "job");
+      const blob = await buildPhotosZip(selectedEntries, (d, t) => setBusy(`Packing ${d}/${t}`), (p) => {
+        const jobFolder = folders.get((p as Entry).jobId) ?? "job";
+        return p.kind === "prestart" ? jobFolder + "/" + PRESTART_FOLDER : jobFolder;
+      });
       downloadBlob(blob, `snap-inventory-photos-${new Date().toISOString().slice(0, 10)}.zip`);
     } catch (e) {
       console.error(e);
@@ -174,6 +184,34 @@ export function AllPhotosView() {
         )}
       </div>
 
+      <div className="flex gap-1 rounded-xl bg-muted p-1" role="tablist" aria-label="Photo category" data-testid="all-category">
+        {(
+          [
+            ["all", "All", inventoryCount + preStartCount],
+            ["inventory", "Inventory", inventoryCount],
+            ["prestart", "Pre-Start", preStartCount],
+          ] as const
+        ).map(([id, label, n]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={category === id}
+            data-testid={"all-category-" + id}
+            onClick={() => {
+              setCategory(id);
+              setViewer(null);
+            }}
+            className={cn(
+              "h-11 flex-1 rounded-lg px-2 text-sm font-semibold transition",
+              category === id ? "bg-background text-foreground shadow" : "text-muted-foreground",
+            )}
+          >
+            {label} <span className="tabular-nums opacity-70">({n})</span>
+          </button>
+        ))}
+      </div>
+
       {selecting && (
         <div className="sticky top-16 z-20 flex flex-col gap-2 rounded-2xl border bg-background/95 p-2 shadow-lg backdrop-blur" data-testid="all-select-bar">
           <div className="flex items-center gap-2">
@@ -200,7 +238,11 @@ export function AllPhotosView() {
         </div>
       )}
 
-      {groups.length === 0 && <p className="py-16 text-center text-muted-foreground">No photos yet. Take or import photos first.</p>}
+      {groups.length === 0 && (
+        <p className="py-16 text-center text-muted-foreground">
+          {category === "prestart" ? "No Pre-Start photos yet." : "No photos yet. Take or import photos first."}
+        </p>
+      )}
 
       {groups.map((g) => {
         const ids = g.photos.map((p) => p.photoId);
@@ -238,9 +280,13 @@ export function AllPhotosView() {
                       // eslint-disable-next-line @next/next/no-img-element
                       <img src={thumbs[p.photoId]} alt="" className="size-full object-cover" loading="lazy" />
                     )}
-                    <span className="absolute top-1 left-1 max-w-[80%] truncate rounded-md bg-black/65 px-1.5 py-0.5 text-[11px] font-medium text-white">
-                      {p.roomName ?? "No room"}
-                    </span>
+                    {p.kind === "prestart" ? (
+                      <PreStartBadge />
+                    ) : (
+                      <span className="absolute top-1 left-1 max-w-[80%] truncate rounded-md bg-black/65 px-1.5 py-0.5 text-[11px] font-medium text-white">
+                        {p.roomName ?? "No room"}
+                      </span>
+                    )}
                     {selecting && (
                       <span
                         className={cn(
@@ -252,7 +298,7 @@ export function AllPhotosView() {
                       </span>
                     )}
                     <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/75 to-transparent px-1.5 pt-4 pb-1 text-left text-[11px] font-medium text-white">
-                      {p.number}
+                      {p.kind === "prestart" && p.note?.trim() ? p.note : p.number}
                     </span>
                     {caption(p, false).saved && <SavedBadge />}
                   </button>

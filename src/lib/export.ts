@@ -10,6 +10,14 @@ export interface ReportData {
   thumbs: Record<string, string>;
   /** Defaults to the job's setting (on unless switched off). */
   includePrices?: boolean;
+  /** Pre-Start jobsite photos, shown in their own PDF section. Never counted as inventory. */
+  preStart?: PreStartReportPhoto[];
+}
+
+export interface PreStartReportPhoto {
+  thumb: string;
+  takenAt: number;
+  note: string;
 }
 
 export const pricesOn = (data: Pick<ReportData, "job" | "includePrices">) =>
@@ -373,6 +381,66 @@ export async function buildPdf(data: ReportData) {
     styles: { fontSize: 11, fontStyle: "bold" },
     columnStyles: { 1: { halign: "right" } },
   });
+
+  const preStart = data.preStart ?? [];
+  if (preStart.length) {
+    // Separate section at the end. It doesn't touch the item tables or totals above.
+    const pageH = doc.internal.pageSize.getHeight();
+    const cols = 3;
+    const gap = 10;
+    const cellW = (pageW - margin * 2 - gap * (cols - 1)) / cols;
+    const imgH = cellW * 0.75;
+    const cellH = imgH + 30;
+    let y = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 40;
+    if (y + 24 + cellH > pageH - 40) {
+      doc.addPage();
+      y = 56;
+    }
+    doc.setFillColor(2, 132, 199);
+    doc.rect(margin, y - 16, pageW - margin * 2, 24, "F");
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(13);
+    doc.setTextColor(255);
+    doc.text("Pre-Start Jobsite Photos", margin + 8, y);
+    doc.setFontSize(9.5);
+    const info = preStart.length + " photo" + (preStart.length === 1 ? "" : "s") + " taken before work started";
+    doc.text(info, pageW - margin - 8, y, { align: "right" });
+    doc.setTextColor(20);
+    y += 20;
+    preStart.forEach((ph, k) => {
+      const col = k % cols;
+      if (col === 0 && k > 0) y += cellH;
+      if (y + cellH > pageH - 40) {
+        doc.addPage();
+        y = 48;
+      }
+      const x = margin + col * (cellW + gap);
+      doc.setFillColor(240, 240, 240);
+      doc.rect(x, y, cellW, imgH, "F");
+      if (ph.thumb) {
+        try {
+          const props = doc.getImageProperties(ph.thumb);
+          const scale = Math.min(cellW / props.width, imgH / props.height);
+          const w = props.width * scale;
+          const h = props.height * scale;
+          doc.addImage(ph.thumb, "JPEG", x + (cellW - w) / 2, y + (imgH - h) / 2, w, h, "prestart-" + k, "FAST");
+        } catch {}
+      }
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8.5);
+      doc.setTextColor(20);
+      const when = ph.takenAt
+        ? new Date(ph.takenAt).toLocaleString("en-CA", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })
+        : "";
+      doc.text("PS-" + String(k + 1).padStart(3, "0") + (when ? "  ·  " + when : ""), x, y + imgH + 11);
+      if (ph.note?.trim()) {
+        doc.setFont("helvetica", "normal");
+        doc.setTextColor(70);
+        const lines = doc.splitTextToSize(ph.note.trim(), cellW) as string[];
+        doc.text(lines.slice(0, 2), x, y + imgH + 21);
+      }
+    });
+  }
 
   const pages = doc.getNumberOfPages();
   for (let p = 1; p <= pages; p++) {

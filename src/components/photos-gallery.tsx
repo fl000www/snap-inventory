@@ -11,13 +11,28 @@ import {
   downloadBlob,
   galleryPhotos,
   isIOS,
+  preStartGallery,
+  PRESTART_FOLDER,
   photoFile,
+  formatTakenAt,
   type GalleryPhoto,
 } from "@/lib/photos";
-import { getPhotoBlob, useStore } from "@/lib/store";
+import { getPhotoBlob, getPreStartBlob, useStore } from "@/lib/store";
 import { itemDisposition, type Item, type Job, type Room } from "@/lib/types";
+import { cn } from "@/lib/utils";
+import { PreStartBadge, PreStartViewer } from "./prestart-view";
+import { moveItemPhotoToPreStart } from "@/lib/store";
 
 export function caption(p: GalleryPhoto, priced: boolean) {
+  if (p.kind === "prestart") {
+    return {
+      room: formatTakenAt(p.takenAt),
+      name: p.note?.trim() || "Pre-Start photo",
+      price: null as string | null,
+      saved: false,
+      prestart: true,
+    };
+  }
   const names = p.items.map((i: Item) =>
     i.status === "done" ? i.name || "Unnamed item" : i.status === "error" ? "Couldn't analyze" : "Analyzing…",
   );
@@ -37,8 +52,13 @@ export function caption(p: GalleryPhoto, priced: boolean) {
 export function PhotosGallery({ job, rooms, items, onClose }: { job: Job; rooms: Room[]; items: Item[]; onClose: () => void }) {
   const thumbs = useStore((s) => s.thumbs);
   const priced = job.includePrices !== false;
-  const photos = useMemo(() => galleryPhotos(rooms, items), [rooms, items]);
+  const inventory = useMemo(() => galleryPhotos(rooms, items), [rooms, items]);
+  const preStartAll = useStore((s) => s.preStart);
+  const preStart = useMemo(() => preStartGallery(preStartAll.filter((p) => p.jobId === job.id)), [preStartAll, job.id]);
+  const [category, setCategory] = useState<"inventory" | "prestart">("inventory");
+  const photos = category === "prestart" ? preStart : inventory;
   const [index, setIndex] = useState<number | null>(null);
+  const [preIndex, setPreIndex] = useState<number | null>(null);
   const [zipping, setZipping] = useState<string | null>(null);
 
   // Close on browser back (Android back button) instead of leaving the app.
@@ -57,12 +77,18 @@ export function PhotosGallery({ job, rooms, items, onClose }: { job: Job; rooms:
   }, []);
 
   const zipName = `${slug(job.name)}-photos.zip`;
+  // Download all: inventory photos at the ZIP root (as before) plus Pre-Start photos in Pre-Start/.
+  const zipList = category === "prestart" ? preStart : [...inventory, ...preStart];
 
   const downloadZip = async () => {
-    if (!photos.length) return;
+    if (!zipList.length) return;
     setZipping("Preparing…");
     try {
-      const blob = await buildPhotosZip(photos, (d, t) => setZipping(`Packing ${d}/${t}`));
+      const blob = await buildPhotosZip(
+        zipList,
+        (d, t) => setZipping(`Packing ${d}/${t}`),
+        (p) => (p.kind === "prestart" ? PRESTART_FOLDER : ""),
+      );
       downloadBlob(blob, zipName);
     } catch (e) {
       console.error(e);
@@ -75,11 +101,11 @@ export function PhotosGallery({ job, rooms, items, onClose }: { job: Job; rooms:
   const shareAll = async () => {
     setZipping("Preparing…");
     try {
-      const files = (await Promise.all(photos.map(photoFile))).filter((f): f is File => !!f);
+      const files = (await Promise.all(zipList.map(photoFile))).filter((f): f is File => !!f);
       if (canShareFiles(files)) {
         await navigator.share({ files, title: job.name });
       } else {
-        const blob = await buildPhotosZip(photos);
+        const blob = await buildPhotosZip(zipList, undefined, (p) => (p.kind === "prestart" ? PRESTART_FOLDER : ""));
         downloadBlob(blob, zipName);
       }
     } catch (e) {
@@ -101,7 +127,8 @@ export function PhotosGallery({ job, rooms, items, onClose }: { job: Job; rooms:
           <div className="min-w-0 flex-1">
             <p className="truncate font-bold leading-tight">Photos</p>
             <p className="truncate text-sm text-muted-foreground">
-              {job.name} · {photos.length} photo{photos.length === 1 ? "" : "s"}
+              {job.name} · {category === "prestart" ? "Pre-Start · " : ""}
+              {photos.length} photo{photos.length === 1 ? "" : "s"}
             </p>
           </div>
         </div>
@@ -109,7 +136,33 @@ export function PhotosGallery({ job, rooms, items, onClose }: { job: Job; rooms:
 
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-3">
-          {photos.length > 0 && (
+          <div className="flex gap-1 rounded-xl bg-muted p-1" role="tablist" aria-label="Photo category" data-testid="gallery-category">
+            {(
+              [
+                ["inventory", "Inventory", inventory.length],
+                ["prestart", "Pre-Start", preStart.length],
+              ] as const
+            ).map(([id, label, n]) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={category === id}
+                data-testid={"gallery-category-" + id}
+                onClick={() => {
+                  setCategory(id);
+                  setIndex(null);
+                }}
+                className={cn(
+                  "h-11 flex-1 rounded-lg px-2 text-base font-semibold transition",
+                  category === id ? "bg-background text-foreground shadow" : "text-muted-foreground",
+                )}
+              >
+                {label} <span className="tabular-nums opacity-70">({n})</span>
+              </button>
+            ))}
+          </div>
+          {zipList.length > 0 && (
             <div className="grid grid-cols-2 gap-2">
               {ios && (
                 <Button className="h-12 text-base" disabled={!!zipping} onClick={shareAll} data-testid="photos-share-all">
@@ -130,7 +183,33 @@ export function PhotosGallery({ job, rooms, items, onClose }: { job: Job; rooms:
           )}
 
           {photos.length === 0 ? (
-            <p className="py-16 text-center text-muted-foreground">No photos in this job yet.</p>
+            <p className="py-16 text-center text-muted-foreground" data-testid="gallery-empty">
+              {category === "prestart"
+                ? "No Pre-Start photos in this job yet. Add them with the Pre-Start photos button on the List."
+                : "No photos in this job yet."}
+            </p>
+          ) : category === "prestart" ? (
+            <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4" data-testid="gallery-prestart-grid">
+              {preStart.map((p, i) => (
+                <button
+                  key={p.photoId}
+                  type="button"
+                  onClick={() => setPreIndex(i)}
+                  className="group relative aspect-square overflow-hidden rounded-lg bg-muted"
+                  aria-label={"Pre-Start photo " + (i + 1)}
+                  data-testid="gallery-prestart-tile"
+                >
+                  {thumbs[p.photoId] && (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={thumbs[p.photoId]} alt="" className="size-full object-cover transition group-active:scale-95" loading="lazy" />
+                  )}
+                  <PreStartBadge />
+                  <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/75 to-transparent px-1.5 pt-4 pb-1 text-left text-[11px] font-medium text-white">
+                    {p.note?.trim() || formatTakenAt(p.takenAt)}
+                  </span>
+                </button>
+              ))}
+            </div>
           ) : (
             <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4" data-testid="photos-grid">
               {photos.map((p, i) => {
@@ -160,8 +239,28 @@ export function PhotosGallery({ job, rooms, items, onClose }: { job: Job; rooms:
         </div>
       </div>
 
-      {index !== null && photos[index] && (
-        <PhotoViewer photos={photos} index={index} setIndex={setIndex} priced={priced} onClose={() => setIndex(null)} />
+      {index !== null && inventory[index] && category === "inventory" && (
+        <PhotoViewer
+          photos={inventory}
+          index={index}
+          setIndex={setIndex}
+          priced={priced}
+          onClose={() => setIndex(null)}
+          onMoveToPreStart={async (p) => {
+            const ok = await moveItemPhotoToPreStart(p.photoId);
+            if (ok) toast.success("Moved to Pre-Start photos");
+            else toast.error("This photo is shared by several lines. Split it first.");
+            return ok;
+          }}
+        />
+      )}
+      {preIndex !== null && preStart[Math.min(preIndex, preStart.length - 1)] && (
+        <PreStartViewer
+          photos={preStart}
+          index={Math.min(preIndex, preStart.length - 1)}
+          setIndex={setPreIndex}
+          onClose={() => setPreIndex(null)}
+        />
       )}
     </div>
   );
@@ -173,11 +272,14 @@ function useFullPhoto(photoId: string) {
   useEffect(() => {
     let url: string | null = null;
     let alive = true;
-    getPhotoBlob(photoId).then((b) => {
+    // Inventory photo first; Pre-Start photos live in their own store.
+    getPhotoBlob(photoId)
+      .then((b) => b ?? getPreStartBlob(photoId))
+      .then((b) => {
       if (!b || !alive) return;
       url = URL.createObjectURL(b);
       setFull({ id: photoId, url });
-    });
+      });
     return () => {
       alive = false;
       if (url) URL.revokeObjectURL(url);
@@ -194,6 +296,7 @@ export function PhotoViewer({
   pricedFor,
   extraCaption,
   onClose,
+  onMoveToPreStart,
 }: {
   photos: GalleryPhoto[];
   index: number;
@@ -204,6 +307,8 @@ export function PhotoViewer({
   /** Extra caption line, e.g. the job name in the All photos view. */
   extraCaption?: (p: GalleryPhoto) => string | null;
   onClose: () => void;
+  /** Inventory photos: offer moving this photo into the job's Pre-Start category. */
+  onMoveToPreStart?: (p: GalleryPhoto) => Promise<boolean>;
 }) {
   const p = photos[index];
   const src = useFullPhoto(p.photoId);
@@ -317,6 +422,11 @@ export function PhotoViewer({
         {extra && <p className="text-sm font-medium text-white/80">{extra}</p>}
         <p className="text-sm text-white/70">
           {p.number} · {c.room}
+          {"prestart" in c && c.prestart && (
+            <span className="ml-2 inline-block rounded-full bg-sky-600 px-2 py-0.5 align-middle text-xs font-semibold text-white" data-testid="prestart-badge">
+              Pre-Start
+            </span>
+          )}
         </p>
         <p className="text-lg font-semibold leading-tight">
           {c.name}
@@ -327,6 +437,21 @@ export function PhotoViewer({
           )}
         </p>
         {c.price && <p className="text-sm text-white/80 tabular-nums">{c.price}</p>}
+        {onMoveToPreStart && (
+          <button
+            type="button"
+            className="mt-1 text-sm text-white/80 underline underline-offset-2"
+            data-testid="photo-move-prestart"
+            onClick={async () => {
+              const ok = await onMoveToPreStart(p);
+              if (!ok) return;
+              if (total <= 1) onClose();
+              else if (index >= total - 1) setIndex(index - 1);
+            }}
+          >
+            Move to Pre-Start photos
+          </button>
+        )}
       </div>
     </div>
   );

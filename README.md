@@ -21,6 +21,13 @@ Everything is editable afterwards. Totals are kept per room and per job, and the
   and analyzed automatically when the phone is back online. Failed analyses show a Retry button.
 - **Local-first.** Jobs, rooms, items and photos are stored in IndexedDB on the device. No account is
   needed, and data survives reloads and app restarts.
+- **Pre-Start photos.** Each job has a **Pre-Start photos** button on the List for jobsite photos taken
+  before work starts. Take them with the camera or import several from the camera roll (ordered by EXIF
+  date), add an optional caption / room note, view them fullscreen, and select, share, download or delete
+  them. They're stored separately from inventory photos, so they are never analyzed, priced or counted in
+  item totals, and Re-analyze and Clear prices leave them alone. The job's Photos gallery and the All
+  photos tab have a Pre-Start filter with badges. Photo ZIPs put them in a `Pre-Start/` folder, and the PDF
+  report ends with a "Pre-Start Jobsite Photos" section. Photos can be moved between Inventory and Pre-Start.
 - **Large touch targets** that work with gloves, plus light, dark and auto themes.
 - **Installable PWA.** It has a manifest and a service worker that caches the app shell, so the app
   opens and can capture photos offline.

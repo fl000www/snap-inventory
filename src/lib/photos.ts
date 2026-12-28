@@ -1,7 +1,7 @@
 "use client";
 
-import { getPhotoBlob } from "./store";
-import { itemPhotoIds, type Item, type Room } from "./types";
+import { getPhotoBlob, getPreStartBlob } from "./store";
+import { itemPhotoIds, type Item, type PreStartPhotoMeta, type Room } from "./types";
 
 export interface GalleryPhoto {
   photoId: string;
@@ -11,6 +11,12 @@ export interface GalleryPhoto {
   /** e.g. "001" or "001-2" */
   number: string;
   fileName: string;
+  /** "prestart" for Pre-Start jobsite photos (items is empty). Missing = inventory photo. */
+  kind?: "inventory" | "prestart";
+  /** Pre-Start: optional caption / room note. */
+  note?: string;
+  /** Pre-Start: when the photo was taken. */
+  takenAt?: number;
 }
 
 /** Filename-safe chunk: letters, digits and dashes only. */
@@ -58,8 +64,45 @@ export function galleryPhotos(rooms: Room[], items: Item[]): GalleryPhoto[] {
   return out;
 }
 
+export function isPreStart(p: Pick<GalleryPhoto, "kind">) {
+  return p.kind === "prestart";
+}
+
+export function formatTakenAt(t: number | undefined) {
+  if (!t) return "";
+  return new Date(t).toLocaleString("en-CA", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+/** A job's Pre-Start photos in taken order, numbered PS-001, PS-002, ... */
+export function preStartGallery(list: PreStartPhotoMeta[]): GalleryPhoto[] {
+  return [...list]
+    .sort((a, b) => a.takenAt - b.takenAt || a.createdAt - b.createdAt)
+    .map((p, i) => {
+      const number = `PS-${String(i + 1).padStart(3, "0")}`;
+      const label = p.note ? sanitizeName(p.note, "pre-start") : "pre-start";
+      return {
+        photoId: p.id,
+        items: [],
+        roomName: null,
+        number,
+        fileName: `${number}_${label}.jpg`,
+        kind: "prestart" as const,
+        note: p.note,
+        takenAt: p.takenAt,
+      };
+    });
+}
+
+export const PRESTART_FOLDER = "Pre-Start";
+
 export async function photoFile(p: GalleryPhoto): Promise<File | null> {
-  const blob = await getPhotoBlob(p.photoId);
+  const blob = isPreStart(p) ? await getPreStartBlob(p.photoId) : await getPhotoBlob(p.photoId);
   return blob ? new File([blob], p.fileName, { type: blob.type || "image/jpeg" }) : null;
 }
 
@@ -73,7 +116,7 @@ export async function buildPhotosZip(
   const entries: Record<string, [Uint8Array, { level: 0 }]> = {};
   let done = 0;
   for (const p of photos) {
-    const blob = await getPhotoBlob(p.photoId);
+    const blob = isPreStart(p) ? await getPreStartBlob(p.photoId) : await getPhotoBlob(p.photoId);
     const folder = folderFor?.(p);
     const path = folder ? `${folder}/${p.fileName}` : p.fileName;
     if (blob) entries[path] = [new Uint8Array(await blob.arrayBuffer()), { level: 0 }];

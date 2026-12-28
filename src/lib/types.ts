@@ -73,6 +73,25 @@ export interface Photo {
   createdAt: number;
 }
 
+/* ---------------- Pre-Start photos (jobsite photos before work starts; never inventory items) ---------------- */
+
+export interface PreStartPhoto {
+  id: string;
+  jobId: string;
+  blob: Blob;
+  /** Small JPEG data URL used in grids and the PDF report */
+  thumb: string;
+  /** When the photo was added to the app. */
+  createdAt: number;
+  /** When the photo was taken (EXIF date for imports, capture time for camera shots). */
+  takenAt: number;
+  /** Optional short caption / room note. */
+  note: string;
+}
+
+/** Pre-Start photo without its full-size blob (kept in app state). */
+export type PreStartPhotoMeta = Omit<PreStartPhoto, "blob">;
+
 export const CATEGORIES = [
   "Furniture",
   "Appliances",

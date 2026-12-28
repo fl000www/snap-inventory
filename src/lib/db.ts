@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
-import type { Backup, Item, Job, Photo, RebuildJob, Room } from "./types";
+import type { Backup, Item, Job, Photo, PreStartPhoto, RebuildJob, Room } from "./types";
 
 interface InventoryDB extends DBSchema {
   jobs: { key: string; value: Job };
@@ -8,10 +8,11 @@ interface InventoryDB extends DBSchema {
   photos: { key: string; value: Photo; indexes: { jobId: string } };
   backups: { key: string; value: Backup; indexes: { jobId: string } };
   rebuilds: { key: string; value: RebuildJob };
+  preStartPhotos: { key: string; value: PreStartPhoto; indexes: { jobId: string } };
 }
 
 export const DB_NAME = "room-inventory";
-export const DB_VERSION = 3;
+export const DB_VERSION = 4;
 
 let dbPromise: Promise<IDBPDatabase<InventoryDB>> | null = null;
 
@@ -41,6 +42,13 @@ function open(version?: number) {
           backups.createIndex("jobId", "jobId");
         }
         if (!db.objectStoreNames.contains("rebuilds")) db.createObjectStore("rebuilds", { keyPath: "jobId" });
+      }
+      if (oldVersion < 4) {
+        // v4 adds Pre-Start jobsite photos in their own store, so they never mix with inventory photos
+        // (re-analysis reads every record of the "photos" store). Existing stores are untouched.
+        if (!db.objectStoreNames.contains("preStartPhotos")) {
+          db.createObjectStore("preStartPhotos", { keyPath: "id" }).createIndex("jobId", "jobId");
+        }
       }
       if (oldVersion >= 1 && oldVersion < 2) {
         let cursor = await tx.objectStore("items").openCursor();
@@ -72,4 +80,10 @@ export function getDb() {
     });
   }
   return dbPromise;
+}
+
+/** Pre-Start photos need the v4 store; false when the upgrade could not run and an older DB was opened. */
+export async function hasPreStartStore() {
+  const db = await getDb();
+  return db.objectStoreNames.contains("preStartPhotos");
 }

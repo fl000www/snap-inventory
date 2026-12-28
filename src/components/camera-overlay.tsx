@@ -10,9 +10,15 @@ import { Thumb, useCurrentJob } from "./shared";
 export function CameraOverlay({
   onClose,
   onUseNativeCamera,
+  capture,
 }: {
   onClose: () => void;
   onUseNativeCamera: () => void;
+  /**
+   * Pre-Start mode: each shot is saved by onShot (which returns an id used for the thumbnail)
+   * instead of becoming an inventory item. The room selector is hidden.
+   */
+  capture?: { onShot: (frame: HTMLCanvasElement) => Promise<string>; label: string; hint: string };
 }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [error, setError] = useState<string | null>(null);
@@ -22,10 +28,15 @@ export function CameraOverlay({
   const { job, rooms } = useCurrentJob();
   const currentRoomId = useStore((s) => s.currentRoomId);
   const allItems = useStore((s) => s.items);
-  const lastShot = allItems.find((i) => i.id === shots[shots.length - 1]);
-  const busyCount = allItems.filter(
-    (i) => shots.includes(i.id) && (i.status === "pending" || i.status === "analyzing"),
-  ).length;
+  const lastShotId = shots[shots.length - 1];
+  const lastShot = capture
+    ? lastShotId
+      ? { photoId: lastShotId as string | null }
+      : undefined
+    : allItems.find((i) => i.id === lastShotId);
+  const busyCount = capture
+    ? 0
+    : allItems.filter((i) => shots.includes(i.id) && (i.status === "pending" || i.status === "analyzing")).length;
 
   useEffect(() => {
     let stream: MediaStream | null = null;
@@ -67,6 +78,15 @@ export function CameraOverlay({
     const frame = grabFrame(video);
     navigator.vibrate?.(25);
     setFlashKey((k) => k + 1);
+    if (capture) {
+      try {
+        const id = await capture.onShot(frame);
+        setShots((s) => [...s, id]);
+      } catch {
+        // The caller shows the error; keep the camera open.
+      }
+      return;
+    }
     const item = await addPhoto(frame);
     setShots((s) => [...s, item.id]);
   };
@@ -98,6 +118,12 @@ export function CameraOverlay({
           </Button>
           <div className="min-w-0 flex-1 text-center">
             <p className="truncate text-sm text-white/70">{job?.name ?? "Today's job"}</p>
+            {capture && (
+              <p className="mx-auto mt-1 inline-block rounded-full bg-sky-600 px-3 py-1 text-sm font-semibold" data-testid="camera-prestart-label">
+                {capture.label}
+              </p>
+            )}
+            {!capture && (
             <select
               aria-label="Room"
               value={currentRoomId ?? ""}
@@ -112,6 +138,7 @@ export function CameraOverlay({
               ))}
               <option value="__new">+ New room…</option>
             </select>
+            )}
           </div>
           <div className="flex size-14 flex-col items-center justify-center rounded-full bg-black/40 text-center leading-none">
             <span className="text-lg font-bold tabular-nums" data-testid="shot-count">
@@ -170,7 +197,7 @@ export function CameraOverlay({
           </Button>
         </div>
         <p className="pb-3 text-center text-sm text-white/70">
-          Keep shooting — AI fills in each item in the background
+          {capture ? capture.hint : "Keep shooting — AI fills in each item in the background"}
         </p>
       </div>
     </div>
