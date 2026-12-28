@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
-import type { Backup, Item, Job, Photo, RebuildJob, Room } from "./types";
+import type { Backup, Item, Job, JobPhoto, JobPhotoUpload, Photo, RebuildJob, Room } from "./types";
 
 interface InventoryDB extends DBSchema {
   jobs: { key: string; value: Job };
@@ -8,10 +8,12 @@ interface InventoryDB extends DBSchema {
   photos: { key: string; value: Photo; indexes: { jobId: string } };
   backups: { key: string; value: Backup; indexes: { jobId: string } };
   rebuilds: { key: string; value: RebuildJob };
+  jobPhotos: { key: string; value: JobPhoto; indexes: { jobId: string } };
+  jobPhotoUploads: { key: string; value: JobPhotoUpload; indexes: { photoId: string } };
 }
 
 export const DB_NAME = "room-inventory";
-export const DB_VERSION = 3;
+export const DB_VERSION = 4;
 
 let dbPromise: Promise<IDBPDatabase<InventoryDB>> | null = null;
 
@@ -41,6 +43,15 @@ function open(version?: number) {
           backups.createIndex("jobId", "jobId");
         }
         if (!db.objectStoreNames.contains("rebuilds")) db.createObjectStore("rebuilds", { keyPath: "jobId" });
+      }
+      if (oldVersion < 4) {
+        // v4 adds Job Photos (site documentation) and their temporary upload queue.
+        if (!db.objectStoreNames.contains("jobPhotos")) {
+          db.createObjectStore("jobPhotos", { keyPath: "id" }).createIndex("jobId", "jobId");
+        }
+        if (!db.objectStoreNames.contains("jobPhotoUploads")) {
+          db.createObjectStore("jobPhotoUploads", { keyPath: "key" }).createIndex("photoId", "photoId");
+        }
       }
       if (oldVersion >= 1 && oldVersion < 2) {
         let cursor = await tx.objectStore("items").openCursor();
@@ -72,4 +83,10 @@ export function getDb() {
     });
   }
   return dbPromise;
+}
+
+/** Job Photos need the v4 stores; false when the upgrade could not run and an older DB was opened. */
+export async function hasJobPhotoStores() {
+  const db = await getDb();
+  return db.objectStoreNames.contains("jobPhotos") && db.objectStoreNames.contains("jobPhotoUploads");
 }

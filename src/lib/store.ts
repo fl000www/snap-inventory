@@ -138,6 +138,15 @@ export async function init() {
 
 /* ---------------- Jobs ---------------- */
 
+type DeleteHook = (jobId: string | null) => Promise<void>;
+const deleteHooks = new Set<DeleteHook>();
+
+/** Run extra local cleanup when a job (jobId) or all data (null) is deleted. */
+export function onLocalDataDeleted(hook: DeleteHook) {
+  deleteHooks.add(hook);
+  return () => deleteHooks.delete(hook);
+}
+
 export async function createJob(input: { name: string; address?: string; date?: string }) {
   const now = Date.now();
   const job: Job = {
@@ -172,6 +181,7 @@ export async function deleteJob(id: string) {
     await tx.objectStore("photos").delete(key);
   }
   await tx.done;
+  for (const hook of deleteHooks) await hook(id).catch((e) => console.error(e));
   setState((s) => ({
     jobs: s.jobs.filter((j) => j.id !== id),
     rooms: s.rooms.filter((r) => r.jobId !== id),
@@ -466,10 +476,11 @@ export async function importPhotos(files: File[]) {
 
 export async function deleteAllData() {
   const db = await getDb();
-  const stores = (["jobs", "rooms", "items", "photos", "backups", "rebuilds"] as const).filter((n) =>
+  const stores = (["jobs", "rooms", "items", "photos", "backups", "rebuilds", "jobPhotos", "jobPhotoUploads"] as const).filter((n) =>
     db.objectStoreNames.contains(n),
   );
   await Promise.all(stores.map((s) => db.clear(s)));
+  for (const hook of deleteHooks) await hook(null).catch((e) => console.error(e));
   setState({ jobs: [], rooms: [], items: [], thumbs: {}, currentJobId: null, currentRoomId: null });
   persistCurrent();
 }
