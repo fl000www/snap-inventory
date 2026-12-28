@@ -11,8 +11,9 @@ import {
   downloadBlob,
   galleryPhotos,
   isIOS,
+  hasRoomAssignments,
   preStartGallery,
-  PRESTART_FOLDER,
+  preStartZipFolder,
   photoFile,
   formatTakenAt,
   type GalleryPhoto,
@@ -54,7 +55,7 @@ export function PhotosGallery({ job, rooms, items, onClose }: { job: Job; rooms:
   const priced = job.includePrices !== false;
   const inventory = useMemo(() => galleryPhotos(rooms, items), [rooms, items]);
   const preStartAll = useStore((s) => s.preStart);
-  const preStart = useMemo(() => preStartGallery(preStartAll.filter((p) => p.jobId === job.id)), [preStartAll, job.id]);
+  const preStart = useMemo(() => preStartGallery(preStartAll.filter((p) => p.jobId === job.id), rooms), [preStartAll, job.id, rooms]);
   const [category, setCategory] = useState<"inventory" | "prestart">("inventory");
   const photos = category === "prestart" ? preStart : inventory;
   const [index, setIndex] = useState<number | null>(null);
@@ -87,7 +88,7 @@ export function PhotosGallery({ job, rooms, items, onClose }: { job: Job; rooms:
       const blob = await buildPhotosZip(
         zipList,
         (d, t) => setZipping(`Packing ${d}/${t}`),
-        (p) => (p.kind === "prestart" ? PRESTART_FOLDER : ""),
+        (p) => (p.kind === "prestart" ? preStartZipFolder(p, hasRoomAssignments(preStart)) : ""),
       );
       downloadBlob(blob, zipName);
     } catch (e) {
@@ -105,7 +106,7 @@ export function PhotosGallery({ job, rooms, items, onClose }: { job: Job; rooms:
       if (canShareFiles(files)) {
         await navigator.share({ files, title: job.name });
       } else {
-        const blob = await buildPhotosZip(zipList, undefined, (p) => (p.kind === "prestart" ? PRESTART_FOLDER : ""));
+        const blob = await buildPhotosZip(zipList, undefined, (p) => (p.kind === "prestart" ? preStartZipFolder(p, hasRoomAssignments(preStart)) : ""));
         downloadBlob(blob, zipName);
       }
     } catch (e) {

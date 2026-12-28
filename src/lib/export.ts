@@ -18,6 +18,8 @@ export interface PreStartReportPhoto {
   thumb: string;
   takenAt: number;
   note: string;
+  /** Room the photo was sorted into. Missing/null = unsorted. */
+  roomName?: string | null;
 }
 
 export const pricesOn = (data: Pick<ReportData, "job" | "includePrices">) =>
@@ -407,39 +409,74 @@ export async function buildPdf(data: ReportData) {
     doc.text(info, pageW - margin - 8, y, { align: "right" });
     doc.setTextColor(20);
     y += 20;
-    preStart.forEach((ph, k) => {
-      const col = k % cols;
-      if (col === 0 && k > 0) y += cellH;
-      if (y + cellH > pageH - 40) {
-        doc.addPage();
-        y = 48;
+    // Group by room (in the job's room order, Unsorted last) once any photo has a room.
+    const grouped = preStart.some((ph) => !!ph.roomName);
+    const sections: { name: string | null; photos: { ph: PreStartReportPhoto; k: number }[] }[] = [];
+    if (!grouped) {
+      sections.push({ name: null, photos: preStart.map((ph, k) => ({ ph, k })) });
+    } else {
+      const order = [...data.rooms.map((r) => r.name)];
+      for (const ph of preStart) if (ph.roomName && !order.includes(ph.roomName)) order.push(ph.roomName);
+      for (const name of order) {
+        const photos = preStart.map((ph, k) => ({ ph, k })).filter((x) => x.ph.roomName === name);
+        if (photos.length) sections.push({ name, photos });
       }
-      const x = margin + col * (cellW + gap);
-      doc.setFillColor(240, 240, 240);
-      doc.rect(x, y, cellW, imgH, "F");
-      if (ph.thumb) {
-        try {
-          const props = doc.getImageProperties(ph.thumb);
-          const scale = Math.min(cellW / props.width, imgH / props.height);
-          const w = props.width * scale;
-          const h = props.height * scale;
-          doc.addImage(ph.thumb, "JPEG", x + (cellW - w) / 2, y + (imgH - h) / 2, w, h, "prestart-" + k, "FAST");
-        } catch {}
+      const unsorted = preStart.map((ph, k) => ({ ph, k })).filter((x) => !x.ph.roomName);
+      if (unsorted.length) sections.push({ name: "Unsorted", photos: unsorted });
+    }
+    for (const section of sections) {
+      if (section.name) {
+        if (y + 18 + cellH > pageH - 40) {
+          doc.addPage();
+          y = 48;
+        }
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(11);
+        doc.setTextColor(2, 100, 160);
+        doc.text(
+          section.name + "  (" + section.photos.length + " photo" + (section.photos.length === 1 ? "" : "s") + ")",
+          margin,
+          y + 2,
+        );
+        doc.setTextColor(20);
+        y += 18;
       }
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(8.5);
-      doc.setTextColor(20);
-      const when = ph.takenAt
-        ? new Date(ph.takenAt).toLocaleString("en-CA", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })
-        : "";
-      doc.text("PS-" + String(k + 1).padStart(3, "0") + (when ? "  ·  " + when : ""), x, y + imgH + 11);
-      if (ph.note?.trim()) {
-        doc.setFont("helvetica", "normal");
-        doc.setTextColor(70);
-        const lines = doc.splitTextToSize(ph.note.trim(), cellW) as string[];
-        doc.text(lines.slice(0, 2), x, y + imgH + 21);
-      }
-    });
+      section.photos.forEach(({ ph, k }, j) => {
+        const col = j % cols;
+        if (col === 0 && j > 0) y += cellH;
+        if (y + cellH > pageH - 40) {
+          doc.addPage();
+          y = 48;
+        }
+        const x = margin + col * (cellW + gap);
+        doc.setFillColor(240, 240, 240);
+        doc.rect(x, y, cellW, imgH, "F");
+        if (ph.thumb) {
+          try {
+            const props = doc.getImageProperties(ph.thumb);
+            const scale = Math.min(cellW / props.width, imgH / props.height);
+            const w = props.width * scale;
+            const h = props.height * scale;
+            doc.addImage(ph.thumb, "JPEG", x + (cellW - w) / 2, y + (imgH - h) / 2, w, h, "prestart-" + k, "FAST");
+          } catch {}
+        }
+        doc.setFont("helvetica", "bold");
+        doc.setFontSize(8.5);
+        doc.setTextColor(20);
+        const when = ph.takenAt
+          ? new Date(ph.takenAt).toLocaleString("en-CA", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })
+          : "";
+        doc.text("PS-" + String(k + 1).padStart(3, "0") + (when ? "  ·  " + when : ""), x, y + imgH + 11);
+        const caption = [grouped && !section.name ? ph.roomName : null, ph.note?.trim()].filter(Boolean).join(" · ");
+        if (caption) {
+          doc.setFont("helvetica", "normal");
+          doc.setTextColor(70);
+          const lines = doc.splitTextToSize(caption, cellW) as string[];
+          doc.text(lines.slice(0, 2), x, y + imgH + 21);
+        }
+      });
+      y += cellH;
+    }
   }
 
   const pages = doc.getNumberOfPages();

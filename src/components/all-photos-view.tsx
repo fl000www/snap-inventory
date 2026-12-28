@@ -5,7 +5,7 @@ import { Check, Download, ListChecks, Loader2, Share2, X } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { prettyDate, slug } from "@/lib/format";
-import { buildPhotosZip, canShareFiles, downloadBlob, galleryPhotos, photoFile, preStartGallery, PRESTART_FOLDER, type GalleryPhoto } from "@/lib/photos";
+import { buildPhotosZip, canShareFiles, downloadBlob, galleryPhotos, photoFile, hasRoomAssignments, preStartGallery, preStartZipFolder, type GalleryPhoto } from "@/lib/photos";
 import { PreStartBadge } from "./prestart-view";
 import { useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
@@ -48,7 +48,7 @@ export function AllPhotosView() {
         const jobRooms = rooms.filter((r) => r.jobId === job.id);
         const jobItems = items.filter((i) => i.jobId === job.id);
         const inventory = galleryPhotos(jobRooms, jobItems);
-        const pre = preStartGallery(preStartAll.filter((p) => p.jobId === job.id));
+        const pre = preStartGallery(preStartAll.filter((p) => p.jobId === job.id), jobRooms);
         const photos = [...(category === "prestart" ? [] : inventory), ...(category === "inventory" ? [] : pre)].map((p) => ({
           ...p,
           jobId: job.id,
@@ -104,7 +104,9 @@ export function AllPhotosView() {
       for (const g of groups) if (g.photos.some((p) => selected.has(p.photoId))) folders.set(g.jobId, folderName(g, used));
       const blob = await buildPhotosZip(selectedEntries, (d, t) => setBusy(`Packing ${d}/${t}`), (p) => {
         const jobFolder = folders.get((p as Entry).jobId) ?? "job";
-        return p.kind === "prestart" ? jobFolder + "/" + PRESTART_FOLDER : jobFolder;
+        if (p.kind !== "prestart") return jobFolder;
+        const jobPre = groups.find((g) => g.jobId === (p as Entry).jobId)?.photos.filter((x) => x.kind === "prestart") ?? [];
+        return preStartZipFolder(p, hasRoomAssignments(jobPre), jobFolder);
       });
       downloadBlob(blob, `snap-inventory-photos-${new Date().toISOString().slice(0, 10)}.zip`);
     } catch (e) {

@@ -7,6 +7,7 @@ import { mergeItemsSafe } from "./disposition";
 import { prettyDate, todayIso } from "./format";
 import { blobToDataUrl, orderImportFiles, processImage, readExifDate } from "./image";
 import { loadAiSettings } from "./settings";
+import type { DocuSketchTour } from "./docusketch";
 import { itemPhotoIds, type Backup, type RebuildJob, type AnalyzeResponse, type Item, type Job, type MergeCandidate, type Photo, type PreStartPhoto, type PreStartPhotoMeta, type Room } from "./types";
 
 export interface State {
@@ -250,12 +251,29 @@ export async function renameRoom(id: string, name: string) {
 export async function deleteRoom(id: string) {
   const db = await getDb();
   const moved = state.items.filter((i) => i.roomId === id).map((i) => ({ ...i, roomId: null }));
-  const tx = db.transaction(["rooms", "items"], "readwrite");
+  const hasPs = db.objectStoreNames.contains("preStartPhotos");
+  const tx = db.transaction(hasPs ? ["rooms", "items", "preStartPhotos"] : ["rooms", "items"], "readwrite");
   await tx.objectStore("rooms").delete(id);
   for (const i of moved) await tx.objectStore("items").put(i);
+  // Pre-Start photos sorted into this room go back to Unsorted (photos themselves are kept).
+  const psMoved: string[] = [];
+  if (hasPs) {
+    const ps = tx.objectStore("preStartPhotos");
+    for (const pid of state.preStart.filter((p) => p.roomId === id).map((p) => p.id)) {
+      const rec = await ps.get(pid);
+      if (rec) {
+        await ps.put({ ...rec, roomId: null, aiRoomConfidence: undefined, aiRoomReason: undefined, roomSource: undefined });
+        psMoved.push(pid);
+      }
+    }
+  }
   await tx.done;
+  const psGone = new Set(psMoved);
   setState((s) => ({
     rooms: s.rooms.filter((r) => r.id !== id),
+    preStart: s.preStart.map((p) =>
+      psGone.has(p.id) ? { ...p, roomId: null, aiRoomConfidence: undefined, aiRoomReason: undefined, roomSource: undefined } : p,
+    ),
     items: s.items.map((i) => (i.roomId === id ? { ...i, roomId: null } : i)),
     currentRoomId: s.currentRoomId === id ? null : s.currentRoomId,
   }));
@@ -664,6 +682,116 @@ export async function moveItemPhotoToPreStart(photoId: string) {
     return { items, preStart: [...s.preStart, meta].sort(byTaken), thumbs };
   });
   return true;
+}
+
+
+/* ---------------- DocuSketch import + Pre-Start room sorting ---------------- */
+
+const normRoom = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+export interface DocuSketchImportResult {
+  added: number;
+  linked: number;
+  total: number;
+}
+
+/**
+ * Add the rooms of a DocuSketch tour to a job. Existing rooms and items are never removed or renamed:
+ * a tour room that matches an existing room (same DocuSketch key, or same name) is linked to it and
+ * gets the tour's reference thumbnails; the others are added as new rooms.
+ */
+export async function importDocuSketchRooms(jobId: string, tour: DocuSketchTour): Promise<DocuSketchImportResult> {
+  const job = state.jobs.find((j) => j.id === jobId);
+  if (!job) return { added: 0, linked: 0, total: 0 };
+  const db = await getDb();
+  const existing = state.rooms.filter((r) => r.jobId === jobId);
+  const claimed = new Set<string>();
+  const puts: Room[] = [];
+  let added = 0;
+  let linked = 0;
+  const base = Date.now();
+  tour.rooms.forEach((tr, i) => {
+    const match =
+      existing.find((r) => !claimed.has(r.id) && r.docuSketchKey === tr.key && (!r.docuSketchTourId || r.docuSketchTourId === tour.tourId)) ??
+      existing.find((r) => !claimed.has(r.id) && normRoom(r.name) === normRoom(tr.displayName)) ??
+      existing.find((r) => !claimed.has(r.id) && normRoom(r.name) === normRoom(tr.name) && !r.docuSketchKey);
+    const meta = {
+      docuSketchKey: tr.key,
+      docuSketchTourId: tour.tourId,
+      floorLabel: tr.floorLabel,
+      referenceThumbs: tr.referenceThumbs,
+    };
+    if (match) {
+      claimed.add(match.id);
+      puts.push({ ...match, ...meta });
+      linked++;
+    } else {
+      puts.push({ id: uid(), jobId, name: tr.displayName, createdAt: base + i, ...meta });
+      added++;
+    }
+  });
+  const nextJob: Job = {
+    ...job,
+    docuSketchUrl: tour.url,
+    docuSketchTourId: tour.tourId,
+    docuSketchTitle: tour.title,
+    docuSketchImportedAt: Date.now(),
+    docuSketchFloors: tour.floors.map((f) => ({ floor: f.floor, label: f.label, floorPlanUrl: f.floorPlanUrl })),
+    updatedAt: Date.now(),
+  };
+  const tx = db.transaction(["rooms", "jobs"], "readwrite");
+  for (const r of puts) await tx.objectStore("rooms").put(r);
+  await tx.objectStore("jobs").put(nextJob);
+  await tx.done;
+  const byId = new Map(puts.map((r) => [r.id, r]));
+  setState((s) => ({
+    rooms: [...s.rooms.map((r) => byId.get(r.id) ?? r), ...puts.filter((r) => !s.rooms.some((x) => x.id === r.id))],
+    jobs: s.jobs.map((j) => (j.id === jobId ? nextJob : j)),
+  }));
+  return { added, linked, total: tour.rooms.length };
+}
+
+async function patchPreStart(id: string, patch: Partial<PreStartPhoto>) {
+  if (!(await hasPreStartStore())) return;
+  const db = await getDb();
+  const rec = await db.get("preStartPhotos", id);
+  if (!rec) return;
+  const next = { ...rec, ...patch };
+  await db.put("preStartPhotos", next);
+  const { blob: _blob, ...meta } = next;
+  void _blob;
+  setState((s) => ({ preStart: s.preStart.map((p) => (p.id === id ? meta : p)) }));
+}
+
+/** Save the AI's room choice for a Pre-Start photo. */
+export async function setPreStartAiRoom(
+  id: string,
+  roomId: string | null,
+  confidence: PreStartPhoto["aiRoomConfidence"],
+  reason: string,
+) {
+  await patchPreStart(id, {
+    roomId,
+    aiRoomConfidence: roomId ? confidence : "low",
+    aiRoomReason: reason.slice(0, 240),
+    roomSource: "ai",
+  });
+}
+
+/** Move a Pre-Start photo to a room by hand (null = Unsorted). Manual choices are kept by later auto-sorts. */
+export async function setPreStartRoomManual(id: string, roomId: string | null) {
+  await patchPreStart(id, {
+    roomId,
+    aiRoomConfidence: undefined,
+    aiRoomReason: undefined,
+    roomSource: "manual",
+  });
+}
+
+export interface SortProgress {
+  jobId: string;
+  done: number;
+  total: number;
 }
 
 /* ---------------- Background analysis queue ---------------- */

@@ -35,6 +35,7 @@ import { cn } from "@/lib/utils";
 import { ImportPhotosButton } from "./import-button";
 import { PhotosGallery } from "./photos-gallery";
 import { PreStartView } from "./prestart-view";
+import { DocuSketchImport } from "./docusketch-import";
 import { preStartGallery } from "@/lib/photos";
 import { ReanalyzeConfirm, ReanalyzePanel } from "./reanalyze-panel";
 import { startReanalyzeJob } from "@/lib/rebuild";
@@ -103,10 +104,14 @@ export function ListView({ onEdit, onShoot }: { onEdit: (id: string) => void; on
       setExporting(null);
     }
   };
-  const preStartPhotos = preStartGallery(preStartAll.filter((p) => p.jobId === job.id)).map((g) => ({
+  const preStartPhotos = preStartGallery(
+    preStartAll.filter((p) => p.jobId === job.id),
+    rooms,
+  ).map((g) => ({
     thumb: thumbs[g.photoId] ?? "",
     takenAt: g.takenAt ?? 0,
     note: g.note ?? "",
+    roomName: g.roomName,
   }));
   const preStartCount = preStartPhotos.length;
   const data = { job, rooms, items, thumbs, preStart: preStartPhotos };
@@ -168,6 +173,7 @@ export function ListView({ onEdit, onShoot }: { onEdit: (id: string) => void; on
         >
           <Camera className="size-5" /> Pre-Start photos{preStartCount ? " (" + preStartCount + ")" : ""}
         </Button>
+        <DocuSketchImport key={job.id} job={job} compact />
         <div className="mt-3 flex items-center gap-3 rounded-xl bg-muted/50 px-3 py-2">
           <CircleDollarSign className="size-5 shrink-0 text-muted-foreground" />
           <label htmlFor="include-prices" className="flex-1 text-base font-medium">

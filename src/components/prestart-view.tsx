@@ -13,12 +13,14 @@ import {
   Loader2,
   Pencil,
   Share2,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import { slug } from "@/lib/format";
 import { loadCameraMode } from "@/lib/settings";
 import {
@@ -26,9 +28,11 @@ import {
   canShareFiles,
   downloadBlob,
   formatTakenAt,
+  hasRoomAssignments,
   isIOS,
   photoFile,
   preStartGallery,
+  preStartZipFolder,
   PRESTART_FOLDER,
   type GalleryPhoto,
 } from "@/lib/photos";
@@ -38,12 +42,16 @@ import {
   getPreStartBlob,
   importPreStartPhotos,
   movePreStartToInventory,
+  setPreStartRoomManual,
   updatePreStartNote,
   useStore,
 } from "@/lib/store";
 import type { Job } from "@/lib/types";
 import { cn } from "@/lib/utils";
+import { autoSortPreStart, queueAutoSort, useSortProgress } from "@/lib/room-sort-client";
 import { CameraOverlay } from "./camera-overlay";
+import { DocuSketchImport } from "./docusketch-import";
+import { RoomPicker } from "./room-picker";
 import { ConfirmDialog } from "./shared";
 
 /** Small blue "Pre-Start" tag on a thumbnail. */
@@ -74,9 +82,26 @@ export function PreStartView({ job, onClose }: { job: Job; onClose: () => void }
   const all = useStore((s) => s.preStart);
   const thumbs = useStore((s) => s.thumbs);
   const importing = useStore((s) => s.preStartImporting);
-  const photos = useMemo(() => preStartGallery(all.filter((p) => p.jobId === job.id)), [all, job.id]);
+  const allRooms = useStore((s) => s.rooms);
+  const rooms = useMemo(() => allRooms.filter((r) => r.jobId === job.id).sort((a, b) => a.createdAt - b.createdAt), [allRooms, job.id]);
+  const photos = useMemo(() => preStartGallery(all.filter((p) => p.jobId === job.id), rooms), [all, job.id, rooms]);
+  const progress = useSortProgress();
+  const [sorting, setSorting] = useState(false);
+  const [filter, setFilter] = useState("all");
+  const [groupOverride, setGroupOverride] = useState<boolean | null>(null);
+  const [moveRoomOpen, setMoveRoomOpen] = useState(false);
+  const grouped = groupOverride ?? hasRoomAssignments(photos);
+  const roomGroups = rooms.map((room) => ({ id: room.id, name: room.name, photos: photos.filter((p) => p.roomId === room.id) }));
+  roomGroups.push({ id: "unsorted", name: "Unsorted", photos: photos.filter((p) => !p.roomId) });
+  const activeFilter = filter === "all" || filter === "unsorted" || rooms.some((r) => r.id === filter) ? filter : "all";
+  const filtered = photos.filter((p) => activeFilter === "all" || (activeFilter === "unsorted" ? !p.roomId : p.roomId === activeFilter));
+  const sections = grouped
+    ? roomGroups.filter((group) => group.photos.length && (activeFilter === "all" || group.id === activeFilter))
+    : [{ id: "all", name: "All photos", photos: filtered }];
+  const displayed = sections.flatMap((section) => section.photos);
 
-  const [index, setIndex] = useState<number | null>(null);
+  // Track the photo itself so background sorting cannot switch the open viewer to another photo.
+  const [viewerId, setViewerId] = useState<string | null>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -84,6 +109,7 @@ export function PreStartView({ job, onClose }: { job: Job; onClose: () => void }
   const [busy, setBusy] = useState<string | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
   const nativeRef = useRef<HTMLInputElement>(null);
+  const viewerIndex = displayed.findIndex((p) => p.photoId === viewerId);
 
   useEffect(() => {
     const prev = document.body.style.overflow;
@@ -94,13 +120,25 @@ export function PreStartView({ job, onClose }: { job: Job; onClose: () => void }
   }, []);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && index === null && !cameraOpen && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && viewerIndex < 0 && !cameraOpen && !moveRoomOpen && !confirmDelete && onClose();
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [index, cameraOpen, onClose]);
+  }, [viewerIndex, cameraOpen, moveRoomOpen, confirmDelete, onClose]);
 
-  // Keep the viewer index valid after deletions.
-  const viewerIndex = index === null ? null : Math.min(index, photos.length - 1);
+  const sortRooms = async () => {
+    if (sorting || progress) return;
+    setSorting(true);
+    try {
+      const result = await autoSortPreStart(job.id, photos.every((p) => p.roomId) ? "all" : "unsorted");
+      const message = `Sorted ${result.sorted} photos into rooms, ${result.unsorted + result.failed} need review`;
+      if (result.error) toast.error(`${message}. ${result.error}`);
+      else toast.success(message);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Couldn't sort photos. Please try again.");
+    } finally {
+      setSorting(false);
+    }
+  };
 
   const takePhotos = () => {
     if (loadCameraMode() === "inapp" && "mediaDevices" in navigator) setCameraOpen(true);
@@ -117,6 +155,7 @@ export function PreStartView({ job, onClose }: { job: Job; onClose: () => void }
         failed++;
       }
     }
+    if (files.length > failed) queueAutoSort(job.id);
     if (failed) toast.error(failed + " photo(s) couldn't be saved.");
     else if (files.length) toast.success(files.length + " Pre-Start photo" + (files.length === 1 ? "" : "s") + " added");
   };
@@ -125,6 +164,7 @@ export function PreStartView({ job, onClose }: { job: Job; onClose: () => void }
     const files = Array.from(list ?? []);
     if (!files.length) return;
     const { added, failed } = await importPreStartPhotos(job.id, files);
+    if (added) queueAutoSort(job.id);
     if (added) toast.success(added + " Pre-Start photo" + (added === 1 ? "" : "s") + " imported");
     if (failed.length) toast.error(importError(failed));
   };
@@ -143,12 +183,14 @@ export function PreStartView({ job, onClose }: { job: Job; onClose: () => void }
 
   const chosen = selecting && selected.size ? photos.filter((p) => selected.has(p.photoId)) : photos;
   const zipName = slug(job.name) + "-pre-start-photos.zip";
+  const zipGrouped = hasRoomAssignments(photos);
+  const folderFor = (p: GalleryPhoto) => preStartZipFolder(p, zipGrouped);
 
   const downloadZip = async (list: GalleryPhoto[]) => {
     if (!list.length) return;
     setBusy("Preparing…");
     try {
-      const blob = await buildPhotosZip(list, (d, t) => setBusy("Packing " + d + "/" + t), () => PRESTART_FOLDER);
+      const blob = await buildPhotosZip(list, (d, t) => setBusy("Packing " + d + "/" + t), folderFor);
       downloadBlob(blob, zipName);
     } catch (e) {
       console.error(e);
@@ -165,7 +207,7 @@ export function PreStartView({ job, onClose }: { job: Job; onClose: () => void }
       const files = (await Promise.all(list.map(photoFile))).filter((f): f is File => !!f);
       if (canShareFiles(files)) await navigator.share({ files, title: job.name + " – Pre-Start photos" });
       else {
-        const blob = await buildPhotosZip(list, undefined, () => PRESTART_FOLDER);
+        const blob = await buildPhotosZip(list, undefined, folderFor);
         downloadBlob(blob, zipName);
       }
     } catch (e) {
@@ -176,7 +218,7 @@ export function PreStartView({ job, onClose }: { job: Job; onClose: () => void }
   };
 
   const ios = isIOS();
-  const allSelected = photos.length > 0 && photos.every((p) => selected.has(p.photoId));
+  const allSelected = displayed.length > 0 && displayed.every((p) => selected.has(p.photoId));
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-background" data-testid="prestart-view" role="dialog" aria-label="Pre-Start photos">
@@ -207,8 +249,9 @@ export function PreStartView({ job, onClose }: { job: Job; onClose: () => void }
       <div className="flex-1 overflow-y-auto">
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-3">
           <p className="px-1 text-sm text-muted-foreground">
-            Jobsite photos taken before work starts. They&apos;re kept separate from the inventory: no AI analysis, no prices.
+            Jobsite photos taken before work starts. Import rooms or use auto-sort to organize them. No item analysis or prices.
           </p>
+          <DocuSketchImport job={job} />
           <div className="grid grid-cols-2 gap-2">
             <Button className="h-14 text-base" onClick={takePhotos} data-testid="prestart-camera">
               <Camera className="size-5" /> Take photos
@@ -224,6 +267,35 @@ export function PreStartView({ job, onClose }: { job: Job; onClose: () => void }
               {importing ? "Importing " + importing.done + "/" + importing.total + "…" : "Import photos"}
             </Button>
           </div>
+          {rooms.length > 0 && photos.length > 0 && (
+            <Button variant="secondary" className="h-12 text-base" disabled={sorting || !!progress} onClick={() => void sortRooms()} data-testid="prestart-autosort">
+              {sorting || progress?.jobId === job.id ? <Loader2 className="size-5 animate-spin" /> : <Sparkles className="size-5" />}
+              <span role="status">{progress?.jobId === job.id ? `Sorting ${progress.done}/${progress.total}…` : sorting ? "Sorting…" : "Auto-sort rooms"}</span>
+            </Button>
+          )}
+          {rooms.length > 0 && (
+            <>
+              <div className="-mx-3 flex gap-2 overflow-x-auto px-3 py-1 [scrollbar-width:none]" data-testid="prestart-room-filter" aria-label="Filter photos by room">
+                {[{ id: "all", name: "All", photos }, ...roomGroups].map((room) => (
+                  <button
+                    key={room.id}
+                    type="button"
+                    className={cn("h-11 shrink-0 rounded-full border px-4 text-base font-medium", activeFilter === room.id ? "border-foreground bg-foreground text-background" : "active:bg-muted")}
+                    aria-pressed={activeFilter === room.id}
+                    onClick={() => { setFilter(room.id); setSelected(new Set()); }}
+                    data-testid="prestart-room-chip"
+                    data-room-id={room.id}
+                  >
+                    {room.name} ({room.photos.length})
+                  </button>
+                ))}
+              </div>
+              <label className="flex min-h-12 cursor-pointer items-center justify-between gap-3 rounded-xl bg-muted/50 px-3">
+                <span className="text-base font-medium">Group by room</span>
+                <Switch checked={grouped} onCheckedChange={setGroupOverride} data-testid="prestart-group-toggle" />
+              </label>
+            </>
+          )}
           <input
             ref={importRef}
             type="file"
@@ -258,7 +330,7 @@ export function PreStartView({ job, onClose }: { job: Job; onClose: () => void }
                 <Button
                   variant="ghost"
                   className="h-10 text-sm"
-                  onClick={() => setSelected(allSelected ? new Set() : new Set(photos.map((p) => p.photoId)))}
+                  onClick={() => setSelected(allSelected ? new Set() : new Set(displayed.map((p) => p.photoId)))}
                   data-testid="prestart-select-all"
                 >
                   {allSelected ? "Clear all" : "Select all"}
@@ -281,6 +353,9 @@ export function PreStartView({ job, onClose }: { job: Job; onClose: () => void }
                   <Trash2 className="size-5" /> Delete
                 </Button>
               </div>
+              <Button variant="outline" className="h-12 text-base" disabled={!selected.size || !!busy} onClick={() => setMoveRoomOpen(true)} data-testid="prestart-move-room">
+                <Pencil className="size-4" /> Move to room
+              </Button>
             </div>
           ) : (
             photos.length > 0 && (
@@ -311,48 +386,70 @@ export function PreStartView({ job, onClose }: { job: Job; onClose: () => void }
               <p className="text-sm text-muted-foreground">Take photos of the jobsite before work starts, or import them from the camera roll.</p>
             </div>
           ) : (
-            <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-4" data-testid="prestart-grid">
-              {photos.map((p, i) => {
-                const isSel = selected.has(p.photoId);
-                return (
-                  <button
-                    key={p.photoId}
-                    type="button"
-                    onClick={() => (selecting ? toggle(p.photoId) : setIndex(i))}
-                    aria-pressed={selecting ? isSel : undefined}
-                    aria-label={"Pre-Start photo " + (i + 1) + (p.note ? ": " + p.note : "")}
-                    className={cn("group relative aspect-square overflow-hidden rounded-lg bg-muted", selecting && isSel && "ring-3 ring-primary")}
-                    data-testid="prestart-tile"
-                  >
-                    {thumbs[p.photoId] && (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={thumbs[p.photoId]} alt="" className="size-full object-cover transition group-active:scale-95" loading="lazy" />
-                    )}
-                    <PreStartBadge />
-                    {selecting && (
-                      <span
-                        className={cn(
-                          "absolute top-1 right-1 flex size-6 items-center justify-center rounded-full border-2",
-                          isSel ? "border-primary bg-primary text-primary-foreground" : "border-white bg-black/30",
-                        )}
-                      >
-                        {isSel && <Check className="size-4" />}
-                      </span>
-                    )}
-                    <span className="absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/75 to-transparent px-1.5 pt-4 pb-1 text-left text-[11px] font-medium text-white">
-                      {p.note?.trim() || formatTakenAt(p.takenAt)}
-                    </span>
-                  </button>
-                );
-              })}
+            <div className="space-y-4" data-testid="prestart-grid">
+              {displayed.length === 0 && <p className="py-8 text-center text-sm text-muted-foreground">No photos in this room yet.</p>}
+              {sections.map((section) => (
+                <section key={section.id}>
+                  {grouped && <h2 className="mb-2 break-words text-base font-semibold">{section.name} ({section.photos.length})</h2>}
+                  <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+                    {section.photos.map((p) => {
+                      const isSel = selected.has(p.photoId);
+                      const needsReview = rooms.length > 0 && (!p.roomId || (p.roomSource === "ai" && p.aiRoomConfidence === "low"));
+                      return (
+                        <button
+                          key={p.photoId}
+                          type="button"
+                          onClick={() => (selecting ? toggle(p.photoId) : setViewerId(p.photoId))}
+                          aria-pressed={selecting ? isSel : undefined}
+                          aria-label={"Pre-Start photo " + (displayed.indexOf(p) + 1) + ": " + (p.roomName || "Unsorted") + (p.note ? ": " + p.note : "")}
+                          className={cn("group relative aspect-square overflow-hidden rounded-lg bg-muted", needsReview && "ring-2 ring-amber-500", selecting && isSel && "ring-3 ring-primary")}
+                          data-testid="prestart-tile"
+                        >
+                          {thumbs[p.photoId] && (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img src={thumbs[p.photoId]} alt="" className="size-full object-cover transition group-active:scale-95" loading="lazy" />
+                          )}
+                          <PreStartBadge />
+                          {selecting && (
+                            <span
+                              className={cn(
+                                "absolute top-1 right-1 flex size-6 items-center justify-center rounded-full border-2",
+                                isSel ? "border-primary bg-primary text-primary-foreground" : "border-white bg-black/30",
+                              )}
+                            >
+                              {isSel && <Check className="size-4" />}
+                            </span>
+                          )}
+                          <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent px-1.5 pt-4 pb-1 text-left text-[11px] font-medium text-white">
+                            {rooms.length > 0 && (
+                            <span className={cn("block truncate rounded px-1 py-0.5", needsReview ? "bg-amber-200 text-amber-950" : "bg-black/60")} data-testid="prestart-room-badge" title={p.roomName || "Unsorted"}>
+                              {p.roomSource === "ai" && p.aiRoomConfidence === "medium" && <span aria-label="Medium confidence">~ </span>}
+                              {p.roomSource === "ai" && p.aiRoomConfidence === "low" && <span aria-label="Low confidence">? </span>}
+                              {p.roomName || "Unsorted"}
+                            </span>
+                            )}
+                            <span className="block truncate">{p.note?.trim() || formatTakenAt(p.takenAt)}</span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
             </div>
           )}
         </div>
       </div>
 
-      {viewerIndex !== null && viewerIndex >= 0 && photos[viewerIndex] && (
-        <PreStartViewer photos={photos} index={viewerIndex} setIndex={setIndex} onClose={() => setIndex(null)} />
+      {viewerIndex >= 0 && displayed[viewerIndex] && (
+        <PreStartViewer photos={displayed} index={viewerIndex} setIndex={(i) => setViewerId(displayed[i]?.photoId ?? null)} onClose={() => setViewerId(null)} />
       )}
+
+      <RoomPicker rooms={rooms} open={moveRoomOpen} onOpenChange={setMoveRoomOpen} onPick={async (roomId) => {
+        for (const photoId of selected) await setPreStartRoomManual(photoId, roomId);
+        toast.success(`Moved ${selected.size} photos to ${rooms.find((room) => room.id === roomId)?.name || "Unsorted"}`);
+        exitSelect();
+      }} />
 
       {cameraOpen && (
         <CameraOverlay
@@ -363,10 +460,12 @@ export function PreStartView({ job, onClose }: { job: Job; onClose: () => void }
           }}
           capture={{
             label: "Pre-Start",
-            hint: "Keep shooting — Pre-Start photos are saved without AI analysis",
+            hint: rooms.length ? "Keep shooting — Pre-Start photos are saved and sorted into rooms" : "Keep shooting — Pre-Start photos are saved without item analysis",
             onShot: async (frame) => {
               try {
-                return (await addPreStartShot(job.id, frame)).id;
+                const photo = await addPreStartShot(job.id, frame);
+                queueAutoSort(job.id);
+                return photo.id;
               } catch (e) {
                 toast.error("Couldn't save that photo.");
                 throw e;
@@ -434,6 +533,11 @@ export function PreStartViewer({
   const [note, setNote] = useState("");
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  const [roomPickerOpen, setRoomPickerOpen] = useState(false);
+  const jobId = useStore((s) => s.preStart.find((photo) => photo.id === p.photoId)?.jobId);
+  const allRooms = useStore((s) => s.rooms);
+  const rooms = useMemo(() => allRooms.filter((room) => room.jobId === jobId).sort((a, b) => a.createdAt - b.createdAt), [allRooms, jobId]);
+
   const go = (d: number) => {
     const next = index + d;
     if (next >= 0 && next < total) {
@@ -444,7 +548,7 @@ export function PreStartViewer({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (editingNote) return;
+      if (editingNote || roomPickerOpen || confirmDelete) return;
       if (e.key === "ArrowRight") go(1);
       else if (e.key === "ArrowLeft") go(-1);
       else if (e.key === "Escape") onClose();
@@ -478,6 +582,7 @@ export function PreStartViewer({
       role="dialog"
       aria-label="Pre-Start photo viewer"
       onTouchStart={(e) => {
+        if (roomPickerOpen || confirmDelete || editingNote) return;
         touch.current = { x: e.touches[0].clientX, y: e.touches[0].clientY };
       }}
       onTouchMove={(e) => {
@@ -551,7 +656,7 @@ export function PreStartViewer({
         )}
       </div>
 
-      <div className="pb-safe px-4 pt-3 pb-4" data-testid="prestart-caption">
+      <div className="pb-safe max-h-[50dvh] overflow-y-auto px-4 pt-3 pb-4" data-testid="prestart-caption">
         {extra && <p className="text-sm font-medium text-white/80">{extra}</p>}
         <p className="text-sm text-white/70">
           {p.number}
@@ -560,6 +665,19 @@ export function PreStartViewer({
         <p className="text-lg font-semibold leading-tight" data-testid="prestart-taken">
           {formatTakenAt(p.takenAt)}
         </p>
+        <div className="mt-2 rounded-xl bg-white/10 p-3" data-testid="prestart-viewer-room">
+          <div className="flex items-center gap-2">
+            <div className="min-w-0 flex-1">
+              <p className={cn("break-words font-semibold", (!p.roomId || (p.roomSource === "ai" && p.aiRoomConfidence === "low")) && "text-amber-300")}>{p.roomName || "Unsorted"}</p>
+              {p.roomSource === "ai" && p.aiRoomConfidence && <p className="text-sm text-white/70">AI · {p.aiRoomConfidence} confidence</p>}
+              {p.roomSource === "manual" && <p className="text-sm text-white/70">Manually assigned</p>}
+            </div>
+            <Button variant="ghost" className="h-12 shrink-0 text-white hover:bg-white/15 hover:text-white" onClick={() => setRoomPickerOpen(true)} data-testid="prestart-change-room">
+              <Pencil className="size-4" /> Change room
+            </Button>
+          </div>
+          {p.roomSource === "ai" && p.aiRoomReason && <p className="mt-1 break-words text-sm text-white/80">{p.aiRoomReason}</p>}
+        </div>
         {editingNote ? (
           <form
             className="mt-2 flex gap-2"
@@ -613,6 +731,10 @@ export function PreStartViewer({
           Move to inventory (analyze as an item)
         </Button>
       </div>
+
+      <RoomPicker rooms={rooms} open={roomPickerOpen} onOpenChange={setRoomPickerOpen} onPick={async (roomId) => {
+        await setPreStartRoomManual(p.photoId, roomId);
+      }} />
 
       <ConfirmDialog
         open={confirmDelete}

@@ -12,7 +12,7 @@ interface InventoryDB extends DBSchema {
 }
 
 export const DB_NAME = "room-inventory";
-export const DB_VERSION = 4;
+export const DB_VERSION = 5;
 
 let dbPromise: Promise<IDBPDatabase<InventoryDB>> | null = null;
 
@@ -49,6 +49,10 @@ function open(version?: number) {
         if (!db.objectStoreNames.contains("preStartPhotos")) {
           db.createObjectStore("preStartPhotos", { keyPath: "id" }).createIndex("jobId", "jobId");
         }
+      }
+      if (oldVersion < 5) {
+        // v5 (DocuSketch import + Pre-Start room sorting) only adds optional fields to existing
+        // jobs, rooms and preStartPhotos records. No store or index changes, no records rewritten.
       }
       if (oldVersion >= 1 && oldVersion < 2) {
         let cursor = await tx.objectStore("items").openCursor();

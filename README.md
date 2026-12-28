@@ -28,6 +28,7 @@ Everything is editable afterwards. Totals are kept per room and per job, and the
   item totals, and Re-analyze and Clear prices leave them alone. The job's Photos gallery and the All
   photos tab have a Pre-Start filter with badges. Photo ZIPs put them in a `Pre-Start/` folder, and the PDF
   report ends with a "Pre-Start Jobsite Photos" section. Photos can be moved between Inventory and Pre-Start.
+- **DocuSketch rooms + AI room auto-sort.** Paste a DocuSketch link (player or portal link, or the tour id) on the job or in Pre-Start photos and tap **Import from DocuSketch**. The tour's rooms are added to the job (multi-shot stops like "Living Room #2" are grouped into one room, and the same room name on different floors stays separate, e.g. "1st Floor - Bedroom" vs "2nd Floor - Bedroom"); existing rooms and items are kept, and matching rooms are linked. **Auto-sort rooms** sends each Pre-Start photo to the vision AI together with the room list and the DocuSketch 360° reference thumbnails, and saves the room, a confidence (high/medium/low) and a short reason. On DocuSketch jobs, newly added Pre-Start photos are sorted in the background. Each photo shows a room badge (low-confidence and unsorted ones are highlighted), photos can be filtered or grouped by room, and any photo can be moved to another room by hand (manual choices are kept by later auto-sorts). ZIP exports use `Pre-Start/<Room>/` (or `Pre-Start/Unsorted/`) and the PDF groups Pre-Start photos under room headings once any photo has a room.
 - **Large touch targets** that work with gloves, plus light, dark and auto themes.
 - **Installable PWA.** It has a manifest and a service worker that caches the app shell, so the app
   opens and can capture photos offline.
@@ -36,7 +37,7 @@ Everything is editable afterwards. Totals are kept per room and per job, and the
 
 - Next.js 16 (App Router, TypeScript), Tailwind CSS v4 and shadcn/ui (Base UI)
 - `idb` (IndexedDB), `jspdf` + `jspdf-autotable` (PDF), SheetJS `xlsx` (Excel, vendored in `vendor/`)
-- One server route, `POST /api/analyze`, which calls OpenAI or xAI Chat Completions with a strict
+- Server routes: `POST /api/analyze`, `GET|POST /api/docusketch` (reads public DocuSketch tour data) and `POST /api/sort-room` (vision AI room matching). The analysis route, `POST /api/analyze`, calls OpenAI or xAI Chat Completions with a strict
   JSON schema (`src/lib/ai/`). API keys never reach the browser bundle.
 
 ## Run locally

@@ -1,7 +1,13 @@
 "use client";
 
 import { getPhotoBlob, getPreStartBlob } from "./store";
-import { itemPhotoIds, type Item, type PreStartPhotoMeta, type Room } from "./types";
+import {
+  itemPhotoIds,
+  type Item,
+  type PreStartPhotoMeta,
+  type Room,
+  type RoomConfidence,
+} from "./types";
 
 export interface GalleryPhoto {
   photoId: string;
@@ -17,6 +23,11 @@ export interface GalleryPhoto {
   note?: string;
   /** Pre-Start: when the photo was taken. */
   takenAt?: number;
+  /** Pre-Start: assigned room id (null/missing = unsorted). */
+  roomId?: string | null;
+  aiRoomConfidence?: RoomConfidence;
+  aiRoomReason?: string;
+  roomSource?: "ai" | "manual";
 }
 
 /** Filename-safe chunk: letters, digits and dashes only. */
@@ -79,24 +90,47 @@ export function formatTakenAt(t: number | undefined) {
   });
 }
 
-/** A job's Pre-Start photos in taken order, numbered PS-001, PS-002, ... */
-export function preStartGallery(list: PreStartPhotoMeta[]): GalleryPhoto[] {
+/** A job's Pre-Start photos in taken order, numbered PS-001, PS-002, ... Room names come from `rooms`. */
+export function preStartGallery(list: PreStartPhotoMeta[], rooms: Room[] = []): GalleryPhoto[] {
+  const roomName = (id: string | null | undefined) => (id ? (rooms.find((r) => r.id === id)?.name ?? null) : null);
   return [...list]
     .sort((a, b) => a.takenAt - b.takenAt || a.createdAt - b.createdAt)
     .map((p, i) => {
       const number = `PS-${String(i + 1).padStart(3, "0")}`;
-      const label = p.note ? sanitizeName(p.note, "pre-start") : "pre-start";
+      const room = roomName(p.roomId);
+      const label = p.note ? sanitizeName(p.note, "pre-start") : room ? sanitizeName(room, "pre-start") : "pre-start";
       return {
         photoId: p.id,
         items: [],
-        roomName: null,
+        roomName: room,
         number,
         fileName: `${number}_${label}.jpg`,
         kind: "prestart" as const,
         note: p.note,
         takenAt: p.takenAt,
+        roomId: room ? p.roomId : null,
+        aiRoomConfidence: p.aiRoomConfidence,
+        aiRoomReason: p.aiRoomReason,
+        roomSource: p.roomSource,
       };
     });
+}
+
+export const UNSORTED_FOLDER = "Unsorted";
+
+/** True when at least one Pre-Start photo in the list is assigned to a room. */
+export function hasRoomAssignments(photos: GalleryPhoto[]) {
+  return photos.some((p) => p.kind === "prestart" && !!p.roomName);
+}
+
+/**
+ * ZIP folder for a Pre-Start photo: `Pre-Start/<Room>` (or `Pre-Start/Unsorted`) once any photo of the
+ * job is sorted into a room; plain `Pre-Start` otherwise. `prefix` is an optional job folder.
+ */
+export function preStartZipFolder(p: GalleryPhoto, grouped: boolean, prefix = "") {
+  const base = prefix ? `${prefix}/${PRESTART_FOLDER}` : PRESTART_FOLDER;
+  if (!grouped || p.kind !== "prestart") return base;
+  return `${base}/${sanitizeName(p.roomName ?? "", UNSORTED_FOLDER)}`;
 }
 
 export const PRESTART_FOLDER = "Pre-Start";

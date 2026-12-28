@@ -12,6 +12,20 @@ export interface Job {
   updatedAt: number;
   /** Show prices in the report and exports. Missing = true (older jobs). */
   includePrices?: boolean;
+  /** DocuSketch tour imported into this job (canonical player link). */
+  docuSketchUrl?: string;
+  docuSketchTourId?: string;
+  /** Tour title as shown in DocuSketch, e.g. "HICKS, Twylene". */
+  docuSketchTitle?: string;
+  docuSketchImportedAt?: number;
+  /** Floors of the imported tour, with floor plan Sketch images when DocuSketch has them. */
+  docuSketchFloors?: DocuSketchFloorRef[];
+}
+
+export interface DocuSketchFloorRef {
+  floor: number;
+  label: string;
+  floorPlanUrl: string | null;
 }
 
 export interface Room {
@@ -19,6 +33,13 @@ export interface Room {
   jobId: string;
   name: string;
   createdAt: number;
+  /** DocuSketch room this room was imported from / linked to. */
+  docuSketchKey?: string;
+  docuSketchTourId?: string;
+  /** Floor label from DocuSketch, e.g. "2nd Floor". */
+  floorLabel?: string;
+  /** Public DocuSketch 360° thumbnails of this room, used as references for AI room sorting. */
+  referenceThumbs?: string[];
 }
 
 export interface Item {
@@ -87,7 +108,17 @@ export interface PreStartPhoto {
   takenAt: number;
   /** Optional short caption / room note. */
   note: string;
+  /** Room this photo was sorted into (a Room id of the same job). Missing/null = unsorted. */
+  roomId?: string | null;
+  /** Confidence of the AI room assignment. */
+  aiRoomConfidence?: RoomConfidence;
+  /** Short explanation from the AI (visual cues it used). */
+  aiRoomReason?: string;
+  /** Who assigned the room: the AI, or the user by hand (manual choices are kept by later auto-sorts). */
+  roomSource?: "ai" | "manual";
 }
+
+export type RoomConfidence = "high" | "medium" | "low";
 
 /** Pre-Start photo without its full-size blob (kept in app state). */
 export type PreStartPhotoMeta = Omit<PreStartPhoto, "blob">;
