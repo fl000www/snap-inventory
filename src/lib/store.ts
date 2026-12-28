@@ -7,6 +7,7 @@ import { mergeItemsSafe } from "./disposition";
 import { prettyDate, todayIso } from "./format";
 import { blobToDataUrl, orderImportFiles, processImage } from "./image";
 import { loadAiSettings } from "./settings";
+import { uid } from "./utils";
 import { itemPhotoIds, type Backup, type RebuildJob, type AnalyzeResponse, type Item, type Job, type MergeCandidate, type Photo, type Room } from "./types";
 
 export interface State {
@@ -66,7 +67,6 @@ export function useStore<T>(selector: (s: State) => T): T {
 
 export const getState = () => state;
 
-const uid = () => crypto.randomUUID();
 const CURRENT_KEY = "ri.current";
 
 function persistCurrent() {

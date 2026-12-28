@@ -2,6 +2,7 @@
 
 import { getDb } from "./db";
 import { loadAiSettings } from "./settings";
+import { uid } from "./utils";
 import { blobToDataUrl } from "./image";
 import { getPhotoBlob, getState, setState } from "./store";
 import { itemDisposition, itemPhotoIds, type AnalyzeResponse, type Backup, type Item, type MergeCandidate, type RebuildJob } from "./types";
@@ -12,7 +13,6 @@ const MAX_CANDIDATES = 6;
 const MAX_CANDIDATE_THUMBS = 3;
 const MAX_ATTEMPTS = 3;
 
-const uid = () => crypto.randomUUID();
 const isUserEdited = (i: Item) => Boolean(i.edited || i.userEdited);
 
 class OfflineError extends Error {}
