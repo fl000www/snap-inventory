@@ -23,7 +23,9 @@ Everything is editable afterwards. Totals are kept per room and per job, and the
   needed, and data survives reloads and app restarts.
 - **Large touch targets** that work with gloves, plus light, dark and auto themes.
 - **Installable PWA.** It has a manifest and a service worker that caches the app shell, so the app
-  opens and can capture photos offline.
+  opens and can capture photos offline. It installs as a standalone Home Screen app on iOS 15.4 and
+  newer (the `browserslist` in `package.json` compiles JS and CSS for Safari 15). Run `npm run build`
+  and then `npm run check:ios` to confirm the build output has no syntax older iOS Safari rejects.
 
 ## Tech stack
 
@@ -76,7 +78,10 @@ Or from the CLI: `npx vercel` then `npx vercel env add OPENAI_API_KEY` and `npx 
 ## Open it on a phone
 
 - **Deployed:** open the Vercel URL on the phone.
-  - **iPhone (Safari):** tap Share, then **Add to Home Screen**.
+  - **iPhone, iOS 15–18 (Safari):** tap Share in the toolbar, then **Add to Home Screen**.
+  - **iPhone, iOS 26 (Safari):** tap **•••**, then Share, **Add to Home Screen**, and keep **Open as Web App** on.
+  - Settings → **Install on your phone** shows the right steps for the current browser. An icon added
+    before standalone support existed opens in a Safari tab: delete it and add it again.
   - **Android (Chrome):** tap ⋮, then **Install app** (or **Add to Home screen**).
 - **Local dev on the same Wi-Fi:** run `npm run dev -- -H 0.0.0.0` and open
   `http://<your-computer-ip>:3000`. Browsers only allow the live in-app camera on HTTPS or localhost,

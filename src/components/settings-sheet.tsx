@@ -19,6 +19,7 @@ import {
 import { deleteAllData, useStore } from "@/lib/store";
 import { clearAllPrices, priceClearStats, undoClearPrices } from "@/lib/rebuild";
 import { cn } from "@/lib/utils";
+import { InstallHint } from "./install-hint";
 import { ConfirmDialog } from "./shared";
 
 interface ServerStatus {
@@ -218,9 +219,7 @@ function SettingsBody() {
 
       <section className="grid gap-2">
         <Label className="text-base">Install on your phone</Label>
-        <p className="text-sm text-muted-foreground">
-          iPhone (Safari): tap Share, then “Add to Home Screen”. Android (Chrome): tap ⋮, then “Install app”.
-        </p>
+        <InstallHint />
       </section>
 
       <section className="grid gap-2">
