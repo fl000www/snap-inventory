@@ -9,7 +9,7 @@ export async function setDisposition(ids: string[], disposition: Disposition) {
   const idSet = new Set(ids);
   const changed = getState()
     .items.filter((i) => idSet.has(i.id) && itemDisposition(i) !== disposition)
-    .map((i) => ({ ...i, disposition }));
+    .map((i) => ({ ...i, updatedAt: Date.now(), disposition }));
   if (!changed.length) return 0;
   const db = await getDb();
   const tx = db.transaction("items", "readwrite");

@@ -3,6 +3,7 @@ export type ItemStatus = "pending" | "analyzing" | "done" | "error";
 export type AiSource = "openai" | "xai" | "mock";
 
 export interface Job {
+  uploadedBy?: string;
   id: string;
   name: string;
   address: string;
@@ -29,6 +30,8 @@ export interface DocuSketchFloorRef {
 }
 
 export interface Room {
+  uploadedBy?: string;
+  updatedAt?: number;
   id: string;
   jobId: string;
   name: string;
@@ -43,6 +46,8 @@ export interface Room {
 }
 
 export interface Item {
+  uploadedBy?: string;
+  updatedAt?: number;
   id: string;
   jobId: string;
   roomId: string | null;
@@ -86,6 +91,8 @@ export const DISPOSITION_LABEL: Record<Disposition, string> = {
 };
 
 export interface Photo {
+  uploadedBy?: string;
+  updatedAt?: number;
   id: string;
   jobId: string;
   blob: Blob;
@@ -97,6 +104,8 @@ export interface Photo {
 /* ---------------- Pre-Start photos (jobsite photos before work starts; never inventory items) ---------------- */
 
 export interface PreStartPhoto {
+  uploadedBy?: string;
+  updatedAt?: number;
   id: string;
   jobId: string;
   blob: Blob;
@@ -202,4 +211,38 @@ export interface RebuildJob {
   staged: Item[];
   attempts: number;
   error?: string;
+}
+
+/** Wire records contain metadata only; blobs stay in their dedicated stores. */
+export interface SyncRecord {
+  [field: string]: unknown;
+  _u: number;
+  _deleted?: boolean;
+}
+export type SyncKind = "rooms" | "items" | "photos" | "prestart";
+export interface SyncManifest {
+  id: string;
+  rev: number;
+  createdAt: number;
+  updatedAt: number;
+  job: SyncRecord;
+  rooms: Record<string, SyncRecord>;
+  items: Record<string, SyncRecord>;
+  photos: Record<string, SyncRecord>;
+  prestart: Record<string, SyncRecord>;
+}
+export interface SyncState {
+  jobId: string;
+  shared: true;
+  lastRev: number;
+  lastSyncAt?: number;
+  snapshot: SyncManifest;
+  error?: string;
+}
+export interface Tombstone {
+  key: string;
+  jobId: string;
+  kind: SyncKind;
+  id: string;
+  deletedAt: number;
 }

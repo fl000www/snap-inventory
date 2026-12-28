@@ -1,7 +1,9 @@
 import { openDB, type DBSchema, type IDBPDatabase } from "idb";
-import type { Backup, Item, Job, Photo, PreStartPhoto, RebuildJob, Room } from "./types";
+import type { Backup, Item, Job, Photo, PreStartPhoto, RebuildJob, Room, SyncState, Tombstone } from "./types";
 
 interface InventoryDB extends DBSchema {
+  sync: { key: string; value: SyncState };
+  tombstones: { key: string; value: Tombstone; indexes: { jobId: string } };
   jobs: { key: string; value: Job };
   rooms: { key: string; value: Room; indexes: { jobId: string } };
   items: { key: string; value: Item; indexes: { jobId: string; photoId: string } };
@@ -12,7 +14,7 @@ interface InventoryDB extends DBSchema {
 }
 
 export const DB_NAME = "room-inventory";
-export const DB_VERSION = 5;
+export const DB_VERSION = 6;
 
 let dbPromise: Promise<IDBPDatabase<InventoryDB>> | null = null;
 
@@ -49,6 +51,10 @@ function open(version?: number) {
         if (!db.objectStoreNames.contains("preStartPhotos")) {
           db.createObjectStore("preStartPhotos", { keyPath: "id" }).createIndex("jobId", "jobId");
         }
+      }
+      if (oldVersion < 6) {
+        db.createObjectStore("sync", { keyPath: "jobId" });
+        db.createObjectStore("tombstones", { keyPath: "key" }).createIndex("jobId", "jobId");
       }
       if (oldVersion < 5) {
         // v5 (DocuSketch import + Pre-Start room sorting) only adds optional fields to existing

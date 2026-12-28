@@ -1,6 +1,7 @@
 "use client";
 
 import { getDb } from "./db";
+import { recordDeletions } from "./sync-deletions";
 import { loadAiSettings } from "./settings";
 import { blobToDataUrl } from "./image";
 import { getPhotoBlob, getState, setState } from "./store";
@@ -295,6 +296,8 @@ async function finishRebuild(r: RebuildJob) {
   final.sort((a, b) => a.createdAt - b.createdAt);
 
   // One transaction: remove the job's old lines, write the new ones, clear the progress record.
+  await recordDeletions(r.jobId, "items", live.filter((i) => !keptIds.has(i.id) && !final.some((f) => f.id === i.id)).map((i) => i.id));
+  for (const item of final) if (!keptIds.has(item.id)) item.updatedAt = Date.now();
   const liveIds = new Set(live.map((i) => i.id));
   const tx = db.transaction(["items", "rebuilds"], "readwrite");
   try {
@@ -334,7 +337,7 @@ export async function undoReanalyze(backupId: string) {
     const ids = itemPhotoIds(i);
     return ids.length ? ids.some((p) => !snapPhotoIds.has(p)) : i.createdAt > backup.createdAt;
   });
-  const restored = snap.map((i) => ({ ...i, photoIds: itemPhotoIds(i) }));
+  const restored = snap.map((i) => ({ ...i, updatedAt: Date.now(), photoIds: itemPhotoIds(i) }));
   // Disposition (Disposed / Saved by client) is a user field set after the snapshot too: if the live
   // line with the same id is Saved, or any live line sharing a photo is Saved, the restored line stays Saved.
   const liveById2 = new Map(live.map((i) => [i.id, i]));
@@ -348,6 +351,7 @@ export async function undoReanalyze(backupId: string) {
     if (savedNow) r2.disposition = "saved";
   }
 
+  await recordDeletions(jobId, "items", live.filter((i) => !keep.some((k) => k.id === i.id) && !restored.some((r) => r.id === i.id)).map((i) => i.id));
   const tx = db.transaction(["items", "backups", "rebuilds"], "readwrite");
   const store = tx.objectStore("items");
   const keepIds = new Set(keep.map((i) => i.id));
@@ -463,7 +467,7 @@ export async function clearAllPrices() {
     createdAt: Date.now(),
     prices: priced.map((i) => ({ itemId: i.id, usedValue: i.usedValue, newValue: i.newValue })),
   };
-  const cleared = priced.map((i) => ({ ...i, usedValue: null, newValue: null }));
+  const cleared = priced.map((i) => ({ ...i, updatedAt: Date.now(), usedValue: null, newValue: null }));
   const db = await getDb();
   const tx = db.transaction(["items", "backups"], "readwrite");
   await tx.objectStore("backups").put(backup);
@@ -489,7 +493,7 @@ export async function undoClearPrices(backupId: string) {
     const p = saved.get(i.id);
     if (!p) continue;
     if (i.usedValue != null || i.newValue != null) continue; // re-priced since; don't overwrite
-    restored.push({ ...i, usedValue: p.usedValue, newValue: p.newValue });
+    restored.push({ ...i, updatedAt: Date.now(), usedValue: p.usedValue, newValue: p.newValue });
   }
   const db = await getDb();
   const tx = db.transaction(["items", "backups"], "readwrite");

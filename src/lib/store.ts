@@ -2,6 +2,8 @@
 
 import { useSyncExternalStore } from "react";
 import { getDb, hasPreStartStore } from "./db";
+import { recordDeletions } from "./sync-deletions";
+import { uploadIdentity } from "./sync-settings";
 import { ANALYSIS_VERSION, loadBackups, loadRebuilds, pumpRebuilds } from "./rebuild";
 import { mergeItemsSafe } from "./disposition";
 import { prettyDate, todayIso } from "./format";
@@ -58,7 +60,7 @@ export function setState(patch: Partial<State> | ((s: State) => Partial<State>))
   listeners.forEach((l) => l());
 }
 
-function subscribe(l: () => void) {
+export function subscribe(l: () => void) {
   listeners.add(l);
   return () => listeners.delete(l);
 }
@@ -102,6 +104,7 @@ export async function init() {
   for (const item of items) {
     if (item.status === "analyzing") {
       item.status = "pending";
+      item.updatedAt = Date.now();
       await db.put("items", item);
     }
     // Records from before photoIds existed (or if the DB upgrade could not run): normalize in memory.
@@ -182,23 +185,32 @@ export async function updateJob(id: string, patch: Partial<Omit<Job, "id">>) {
 
 export async function deleteJob(id: string) {
   const db = await getDb();
+  if (db.objectStoreNames.contains("sync")) await db.delete("sync", id);
+  if (db.objectStoreNames.contains("tombstones")) {
+    const tx = db.transaction("tombstones", "readwrite");
+    for (const key of await tx.store.index("jobId").getAllKeys(id)) await tx.store.delete(key);
+    await tx.done;
+  }
   const stores: ("jobs" | "rooms" | "items" | "photos" | "preStartPhotos")[] = ["jobs", "rooms", "items", "photos"];
   if (db.objectStoreNames.contains("preStartPhotos")) stores.push("preStartPhotos");
   const tx = db.transaction(stores, "readwrite");
   await tx.objectStore("jobs").delete(id);
-  for (const r of state.rooms.filter((r) => r.jobId === id)) await tx.objectStore("rooms").delete(r.id);
-  for (const i of state.items.filter((i) => i.jobId === id)) await tx.objectStore("items").delete(i.id);
-  for (const key of await tx.objectStore("photos").index("jobId").getAllKeys(id)) {
+  for (const key of await tx.objectStore("rooms").index("jobId").getAllKeys(id)) await tx.objectStore("rooms").delete(key);
+  for (const key of await tx.objectStore("items").index("jobId").getAllKeys(id)) await tx.objectStore("items").delete(key);
+  const removedPhotos = await tx.objectStore("photos").index("jobId").getAllKeys(id);
+  for (const key of removedPhotos) {
     await tx.objectStore("photos").delete(key);
   }
   if (stores.includes("preStartPhotos")) {
     for (const key of await tx.objectStore("preStartPhotos").index("jobId").getAllKeys(id)) {
+      removedPhotos.push(key);
       await tx.objectStore("preStartPhotos").delete(key);
     }
   }
   await tx.done;
   setState((s) => ({
     jobs: s.jobs.filter((j) => j.id !== id),
+    thumbs: Object.fromEntries(Object.entries(s.thumbs).filter(([key]) => !removedPhotos.includes(key))),
     rooms: s.rooms.filter((r) => r.jobId !== id),
     items: s.items.filter((i) => i.jobId !== id),
     preStart: s.preStart.filter((p) => p.jobId !== id),
@@ -243,14 +255,16 @@ export async function createRoom(jobId: string, name: string) {
 export async function renameRoom(id: string, name: string) {
   const room = state.rooms.find((r) => r.id === id);
   if (!room || !name.trim()) return;
-  const next = { ...room, name: name.trim() };
+  const next = { ...room, name: name.trim(), updatedAt: Date.now() };
   await (await getDb()).put("rooms", next);
   setState((s) => ({ rooms: s.rooms.map((r) => (r.id === id ? next : r)) }));
 }
 
 export async function deleteRoom(id: string) {
+  const room = state.rooms.find((r) => r.id === id);
+  if (room) await recordDeletions(room.jobId, "rooms", [id]);
   const db = await getDb();
-  const moved = state.items.filter((i) => i.roomId === id).map((i) => ({ ...i, roomId: null }));
+  const moved = state.items.filter((i) => i.roomId === id).map((i) => ({ ...i, updatedAt: Date.now(), roomId: null }));
   const hasPs = db.objectStoreNames.contains("preStartPhotos");
   const tx = db.transaction(hasPs ? ["rooms", "items", "preStartPhotos"] : ["rooms", "items"], "readwrite");
   await tx.objectStore("rooms").delete(id);
@@ -262,7 +276,7 @@ export async function deleteRoom(id: string) {
     for (const pid of state.preStart.filter((p) => p.roomId === id).map((p) => p.id)) {
       const rec = await ps.get(pid);
       if (rec) {
-        await ps.put({ ...rec, roomId: null, aiRoomConfidence: undefined, aiRoomReason: undefined, roomSource: undefined });
+        await ps.put({ ...rec, updatedAt: Date.now(), roomId: null, aiRoomConfidence: undefined, aiRoomReason: undefined, roomSource: undefined });
         psMoved.push(pid);
       }
     }
@@ -272,9 +286,9 @@ export async function deleteRoom(id: string) {
   setState((s) => ({
     rooms: s.rooms.filter((r) => r.id !== id),
     preStart: s.preStart.map((p) =>
-      psGone.has(p.id) ? { ...p, roomId: null, aiRoomConfidence: undefined, aiRoomReason: undefined, roomSource: undefined } : p,
+      psGone.has(p.id) ? { ...p, updatedAt: Date.now(), roomId: null, aiRoomConfidence: undefined, aiRoomReason: undefined, roomSource: undefined } : p,
     ),
-    items: s.items.map((i) => (i.roomId === id ? { ...i, roomId: null } : i)),
+    items: s.items.map((i) => (i.roomId === id ? { ...i, updatedAt: Date.now(), roomId: null } : i)),
     currentRoomId: s.currentRoomId === id ? null : s.currentRoomId,
   }));
   persistCurrent();
@@ -291,7 +305,7 @@ export async function addPhoto(source: Blob | HTMLCanvasElement, opts: { created
   const job = await ensureJob();
   const processed = await processImage(source);
   const now = opts.createdAt ?? Date.now();
-  const photo: Photo = { id: uid(), jobId: job.id, blob: processed.blob, thumb: processed.thumb, createdAt: now };
+  const photo: Photo = { updatedAt: Date.now(), uploadedBy: uploadIdentity(), id: uid(), jobId: job.id, blob: processed.blob, thumb: processed.thumb, createdAt: now };
   const item: Item = {
     id: uid(),
     jobId: job.id,
@@ -318,6 +332,7 @@ export async function addPhoto(source: Blob | HTMLCanvasElement, opts: { created
 }
 
 async function writeItem(item: Item) {
+  item = { ...item, updatedAt: Date.now() };
   await (await getDb()).put("items", item);
   setState((s) => ({ items: s.items.map((i) => (i.id === item.id ? item : i)) }));
 }
@@ -354,10 +369,12 @@ export async function deleteItem(id: string) {
   const item = state.items.find((i) => i.id === id);
   if (!item) return;
   const db = await getDb();
+  await recordDeletions(item.jobId, "items", [id]);
   await db.delete("items", id);
   const unused = itemPhotoIds(item).filter(
     (pid) => !state.items.some((i) => i.id !== id && itemPhotoIds(i).includes(pid)),
   );
+  await recordDeletions(item.jobId, "photos", unused);
   for (const pid of unused) await db.delete("photos", pid);
   setState((s) => {
     const thumbs = { ...s.thumbs };
@@ -381,6 +398,7 @@ export async function reanalyzePhoto(photoId: string) {
   const siblings = state.items.filter((i) => i.photoId === photoId);
   if (!siblings.length) return;
   const [keep, ...rest] = siblings;
+  await recordDeletions(keep.jobId, "items", rest.map((r) => r.id));
   for (const r of rest) {
     await (await getDb()).delete("items", r.id);
   }
@@ -411,8 +429,9 @@ export async function mergeItems(targetId: string, sourceIds: string[]) {
   if (!target || !sources.length) return;
   const photoIds = [...itemPhotoIds(target)];
   for (const src of sources) for (const pid of itemPhotoIds(src)) if (!photoIds.includes(pid)) photoIds.push(pid);
-  const next: Item = { ...target, photoIds, photoId: photoIds[0] ?? null };
+  const next: Item = { ...target, updatedAt: Date.now(), photoIds, photoId: photoIds[0] ?? null };
   const db = await getDb();
+  await recordDeletions(target.jobId, "items", sources.map((i) => i.id));
   const tx = db.transaction("items", "readwrite");
   await tx.store.put(next);
   for (const src of sources) await tx.store.delete(src.id);
@@ -429,7 +448,7 @@ export async function splitPhoto(itemId: string, photoId: string) {
   const ids = itemPhotoIds(item);
   if (ids.length < 2 || !ids.includes(photoId)) return;
   const rest = ids.filter((p) => p !== photoId);
-  const updated: Item = { ...item, photoIds: rest, photoId: rest[0] };
+  const updated: Item = { ...item, updatedAt: Date.now(), photoIds: rest, photoId: rest[0] };
   const created: Item = {
     ...item,
     id: uid(),
@@ -445,6 +464,7 @@ export async function splitPhoto(itemId: string, photoId: string) {
     edited: false,
     skipMerge: true,
     createdAt: item.createdAt + 1,
+    updatedAt: Date.now(),
   };
   const db = await getDb();
   const tx = db.transaction("items", "readwrite");
@@ -468,7 +488,7 @@ export async function setIncludePrices(jobId: string, include: boolean) {
 export async function clearJobPrices(jobId: string) {
   const changed = state.items
     .filter((i) => i.jobId === jobId && (i.usedValue != null || i.newValue != null))
-    .map((i) => ({ ...i, usedValue: null, newValue: null }));
+    .map((i) => ({ ...i, updatedAt: Date.now(), usedValue: null, newValue: null }));
   if (!changed.length) return 0;
   const db = await getDb();
   const tx = db.transaction("items", "readwrite");
@@ -509,10 +529,12 @@ export async function importPhotos(files: File[]) {
 
 export async function deleteAllData() {
   const db = await getDb();
-  const stores = (["jobs", "rooms", "items", "photos", "backups", "rebuilds", "preStartPhotos"] as const).filter((n) =>
+  const stores = (["jobs", "rooms", "items", "photos", "backups", "rebuilds", "preStartPhotos", "sync", "tombstones"] as const).filter((n) =>
     db.objectStoreNames.contains(n),
   );
-  await Promise.all(stores.map((s) => db.clear(s)));
+  const tx = db.transaction(stores, "readwrite");
+  for (const name of stores) await tx.objectStore(name).clear();
+  await tx.done;
   setState({ jobs: [], rooms: [], items: [], thumbs: {}, currentJobId: null, currentRoomId: null, preStart: [] });
   persistCurrent();
 }
@@ -526,6 +548,7 @@ async function putPreStart(jobId: string, source: Blob | HTMLCanvasElement, take
   if (!(await hasPreStartStore())) throw new Error("Pre-Start storage isn't available. Close other tabs of the app and reload.");
   const processed = await processImage(source);
   const photo: PreStartPhoto = {
+    updatedAt: Date.now(), uploadedBy: uploadIdentity(),
     id: uid(),
     jobId,
     blob: processed.blob,
@@ -580,13 +603,18 @@ export async function updatePreStartNote(id: string, note: string) {
   const db = await getDb();
   const rec = await db.get("preStartPhotos", id);
   if (!rec) return;
-  await db.put("preStartPhotos", { ...rec, note: note.trim().slice(0, 200) });
-  setState((s) => ({ preStart: s.preStart.map((p) => (p.id === id ? { ...p, note: note.trim().slice(0, 200) } : p)) }));
+  const next = { ...rec, updatedAt: Date.now(), note: note.trim().slice(0, 200) };
+  await db.put("preStartPhotos", next);
+  setState((s) => ({ preStart: s.preStart.map((p) => (p.id === id ? { ...p, updatedAt: next.updatedAt, note: next.note } : p)) }));
 }
 
 export async function deletePreStartPhotos(ids: string[]) {
   if (!ids.length || !(await hasPreStartStore())) return;
   const db = await getDb();
+  for (const id of ids) {
+    const photo = await db.get("preStartPhotos", id);
+    if (photo) await recordDeletions(photo.jobId, "prestart", [id]);
+  }
   const tx = db.transaction("preStartPhotos", "readwrite");
   for (const id of ids) await tx.store.delete(id);
   await tx.done;
@@ -609,7 +637,7 @@ export async function movePreStartToInventory(id: string) {
   const db = await getDb();
   const rec = await db.get("preStartPhotos", id);
   if (!rec) return null;
-  const photo: Photo = { id: uid(), jobId: rec.jobId, blob: rec.blob, thumb: rec.thumb, createdAt: Date.now() };
+  const photo: Photo = { updatedAt: Date.now(), uploadedBy: rec.uploadedBy || uploadIdentity(), id: uid(), jobId: rec.jobId, blob: rec.blob, thumb: rec.thumb, createdAt: Date.now() };
   const item: Item = {
     id: uid(),
     jobId: rec.jobId,
@@ -625,6 +653,7 @@ export async function movePreStartToInventory(id: string) {
     status: "pending",
     createdAt: photo.createdAt,
   };
+  await recordDeletions(rec.jobId, "prestart", [id]);
   const tx = db.transaction(["photos", "items", "preStartPhotos"], "readwrite");
   await tx.objectStore("photos").put(photo);
   await tx.objectStore("items").put(item);
@@ -652,6 +681,7 @@ export async function moveItemPhotoToPreStart(photoId: string) {
   const src = await db.get("photos", photoId);
   if (!src) return false;
   const rec: PreStartPhoto = {
+    updatedAt: Date.now(), uploadedBy: src.uploadedBy || uploadIdentity(),
     id: uid(),
     jobId: src.jobId,
     blob: src.blob,
@@ -662,11 +692,13 @@ export async function moveItemPhotoToPreStart(photoId: string) {
   };
   const ids = itemPhotoIds(owner);
   const rest = ids.filter((p) => p !== photoId);
+  await recordDeletions(src.jobId, "photos", [photoId]);
+  if (!rest.length) await recordDeletions(owner.jobId, "items", [owner.id]);
   const tx = db.transaction(["photos", "items", "preStartPhotos"], "readwrite");
   await tx.objectStore("preStartPhotos").put(rec);
   await tx.objectStore("photos").delete(photoId);
   if (rest.length) {
-    await tx.objectStore("items").put({ ...owner, photoIds: rest, photoId: owner.photoId === photoId ? rest[0] : owner.photoId });
+    await tx.objectStore("items").put({ ...owner, updatedAt: Date.now(), photoIds: rest, photoId: owner.photoId === photoId ? rest[0] : owner.photoId });
   } else {
     await tx.objectStore("items").delete(owner.id);
   }
@@ -677,7 +709,7 @@ export async function moveItemPhotoToPreStart(photoId: string) {
     const thumbs = { ...s.thumbs, [rec.id]: rec.thumb };
     delete thumbs[photoId];
     const items = rest.length
-      ? s.items.map((i) => (i.id === owner.id ? { ...i, photoIds: rest, photoId: i.photoId === photoId ? rest[0] : i.photoId } : i))
+      ? s.items.map((i) => (i.id === owner.id ? { ...i, updatedAt: Date.now(), photoIds: rest, photoId: i.photoId === photoId ? rest[0] : i.photoId } : i))
       : s.items.filter((i) => i.id !== owner.id);
     return { items, preStart: [...s.preStart, meta].sort(byTaken), thumbs };
   });
@@ -716,6 +748,7 @@ export async function importDocuSketchRooms(jobId: string, tour: DocuSketchTour)
       existing.find((r) => !claimed.has(r.id) && normRoom(r.name) === normRoom(tr.displayName)) ??
       existing.find((r) => !claimed.has(r.id) && normRoom(r.name) === normRoom(tr.name) && !r.docuSketchKey);
     const meta = {
+      updatedAt: Date.now(),
       docuSketchKey: tr.key,
       docuSketchTourId: tour.tourId,
       floorLabel: tr.floorLabel,
@@ -756,7 +789,7 @@ async function patchPreStart(id: string, patch: Partial<PreStartPhoto>) {
   const db = await getDb();
   const rec = await db.get("preStartPhotos", id);
   if (!rec) return;
-  const next = { ...rec, ...patch };
+  const next = { ...rec, ...patch, updatedAt: Date.now() };
   await db.put("preStartPhotos", next);
   const { blob: _blob, ...meta } = next;
   void _blob;

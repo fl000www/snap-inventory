@@ -122,7 +122,7 @@ with sync_playwright() as pw:
     page.goto(BASE + "/")
     page.get_by_test_id("tab-list").wait_for(); time.sleep(1.5)
     up = page.evaluate(DUMP)
-    check("v4 DB upgraded to v5", before["version"] == 4 and up["version"] == 5, f'{before["version"]} -> {up["version"]}')
+    check("v4 DB upgraded to v6", before["version"] == 4 and up["version"] == 6, f'{before["version"]} -> {up["version"]}')
     check("upgrade keeps jobs, rooms, items, photos, Pre-Start photos", len(up["jobs"]) == 1 and len(up["rooms"]) == 1 and len(up["items"]) == 1 and up["photos"] == ["p1"] and len(up["preStart"]) == 2, str({k: len(up[k]) for k in ["jobs","rooms","items","photos","preStart"]}))
 
     # --- Import DocuSketch link from the job header ---

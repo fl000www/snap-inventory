@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { Briefcase, Camera, ClipboardList, Images, Loader2, Settings, WifiOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { startAutoSync } from "@/lib/sync";
+import { SyncChip } from "./office-sync";
 import { init, useStore } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { AllPhotosView } from "./all-photos-view";
@@ -26,7 +28,7 @@ export function InventoryApp() {
   const [settings, setSettings] = useState(false);
 
   useEffect(() => {
-    init();
+    void init().then(startAutoSync);
     if ("serviceWorker" in navigator && process.env.NODE_ENV === "production") {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
@@ -53,6 +55,7 @@ export function InventoryApp() {
             <Settings className="size-6" />
           </Button>
         </div>
+        <SyncChip />
       </header>
 
       <main className="flex-1 pb-[calc(5.5rem+env(safe-area-inset-bottom))]">

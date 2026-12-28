@@ -1,6 +1,9 @@
 "use client";
 
 import { useState } from "react";
+import { toast } from "sonner";
+import { shareJob, useSharedJobs } from "@/lib/sync";
+import { SharedJobs } from "./office-sync";
 import { Briefcase, Check, MoreVertical, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -15,6 +18,8 @@ import { cn } from "@/lib/utils";
 import { ConfirmDialog, JobFormDialog } from "./shared";
 
 export function JobsView({ onOpenJob }: { onOpenJob: () => void }) {
+  const shared = useSharedJobs();
+  const [sharing, setSharing] = useState<string | null>(null);
   const jobs = useStore((s) => s.jobs);
   const items = useStore((s) => s.items);
   const rooms = useStore((s) => s.rooms);
@@ -70,6 +75,7 @@ export function JobsView({ onOpenJob }: { onOpenJob: () => void }) {
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <p className="truncate text-lg font-semibold">{job.name}</p>
+                      {shared.has(job.id) && <span data-testid="job-shared-badge" className="rounded-full bg-muted px-2 py-1 text-xs">Shared</span>}
                       {current && (
                         <span className="flex shrink-0 items-center gap-1 rounded-full bg-primary px-2 py-0.5 text-xs font-semibold text-primary-foreground">
                           <Check className="size-3" /> Active
@@ -91,6 +97,15 @@ export function JobsView({ onOpenJob }: { onOpenJob: () => void }) {
                         <MoreVertical className="size-5" />
                       </DropdownMenuTrigger>
                       <DropdownMenuContent align="end" className="w-44">
+                        {!shared.has(job.id) && <DropdownMenuItem data-testid="share-job" className="h-11 text-base" disabled={sharing !== null} onClick={async () => {
+                          setSharing(job.id);
+                          const toastId = toast.loading("Sharing to office…");
+                          try {
+                            await shareJob(job.id, (done, total) => toast.loading(`Sharing photos ${done}/${total}…`, { id: toastId }));
+                            toast.success("Job shared to office", { id: toastId });
+                          } catch (error) { toast.error(error instanceof Error ? error.message : "Couldn't share job.", { id: toastId }); }
+                          finally { setSharing(null); }
+                        }}>Share to office</DropdownMenuItem>}
                         <DropdownMenuItem className="h-11 text-base" variant="destructive" onClick={() => setToDelete(job.id)}>
                           <Trash2 className="size-4" /> Delete job
                         </DropdownMenuItem>
@@ -103,6 +118,8 @@ export function JobsView({ onOpenJob }: { onOpenJob: () => void }) {
           })}
         </ul>
       )}
+
+      <SharedJobs onOpenJob={onOpenJob} />
 
       <JobFormDialog open={creating} onOpenChange={setCreating} onSaved={() => onOpenJob()} />
       <ConfirmDialog

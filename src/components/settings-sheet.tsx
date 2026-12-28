@@ -20,6 +20,7 @@ import { deleteAllData, useStore } from "@/lib/store";
 import { clearAllPrices, priceClearStats, undoClearPrices } from "@/lib/rebuild";
 import { cn } from "@/lib/utils";
 import { ConfirmDialog } from "./shared";
+import { OfficeConnection } from "./office-sync";
 
 interface ServerStatus {
   serverConfigured: boolean;
@@ -105,7 +106,7 @@ function SettingsBody() {
     <div className="flex flex-col gap-6 px-5 pb-10">
       <SheetHeader className="px-0 pt-5">
         <SheetTitle className="text-2xl">Settings</SheetTitle>
-        <SheetDescription>Everything is stored on this device. No account needed.</SheetDescription>
+        <SheetDescription>Local storage with optional shared jobs on the office PC.</SheetDescription>
       </SheetHeader>
 
       <section className="grid gap-2">
@@ -214,6 +215,11 @@ function SettingsBody() {
             </form>
           </>
         )}
+      </section>
+
+      <section className="grid gap-3">
+        <h2 className="text-base font-medium">Office sync</h2>
+        <OfficeConnection />
       </section>
 
       <section className="grid gap-2">

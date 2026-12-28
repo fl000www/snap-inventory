@@ -42,7 +42,7 @@ with sync_playwright() as pw:
     page.get_by_test_id("tab-list").wait_for()
     time.sleep(1.5)
     up = page.evaluate(DUMP)
-    check("v1 DB upgraded to v5 with preStartPhotos store", up["version"] == 5 and "preStartPhotos" in up["stores"], f'{up["version"]} {up["stores"]}')
+    check("v1 DB upgraded to v6 with preStartPhotos store", up["version"] == 6 and "preStartPhotos" in up["stores"], f'{up["version"]} {up["stores"]}')
     check("upgrade keeps existing jobs/items/photos", len(up["jobs"]) == len(before["jobs"]) and len(up["items"]) == len(before["items"]) and sorted(up["photos"]) == sorted(before["photos"]))
     items_before = sorted(up["items"], key=lambda i: i["id"])
     job1_items_before = [i for i in items_before if i["jobId"] == "job1"]
