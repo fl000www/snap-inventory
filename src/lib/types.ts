@@ -73,6 +73,75 @@ export interface Photo {
   createdAt: number;
 }
 
+/* ---------------- Job Photos (site documentation, separate from inventory items) ---------------- */
+
+export const PHOTO_STAGES = ["before", "setup", "during", "after"] as const;
+export type PhotoStage = (typeof PHOTO_STAGES)[number];
+
+export const STAGE_LABEL: Record<PhotoStage, string> = {
+  before: "Before",
+  setup: "Containment / Setup",
+  during: "During",
+  after: "After / Clearance",
+};
+
+export const STAGE_SHORT: Record<PhotoStage, string> = {
+  before: "Before",
+  setup: "Setup",
+  during: "During",
+  after: "After",
+};
+
+export type MarkupTool = "pen" | "arrow" | "circle";
+
+/** One annotation, in coordinates normalized to the image (0–1), so it renders at any size. */
+export interface MarkupShape {
+  tool: MarkupTool;
+  color: string;
+  /** Pen: every point. Arrow / circle: [start, end]. */
+  points: [number, number][];
+}
+
+export type JobPhotoVariant = "original" | "annotated";
+
+export interface JobPhoto {
+  id: string;
+  jobId: string;
+  roomId: string | null;
+  stage: PhotoStage;
+  takenAt: number;
+  note: string;
+  width: number;
+  height: number;
+  /** Small JPEG data URL. Kept on the device after upload so lists work offline. */
+  thumb: string;
+  watermark: boolean;
+  markup?: MarkupShape[];
+  /** Thumbnail without markup, so clearing the markup restores it. */
+  originalThumb?: string;
+  /** Bumped on every local change, so an upload only clears metaDirty if nothing changed meanwhile. */
+  rev?: number;
+  /** The server has confirmed the original. */
+  uploaded: boolean;
+  /** The server has the annotated version for the current markup. */
+  annotatedUploaded?: boolean;
+  uploadedAt?: number;
+  /** Note, stage or room changed after upload and the server copy needs updating. */
+  metaDirty?: boolean;
+  /** Deleted by the user; removed locally once the server copy is gone. */
+  deleted?: boolean;
+  error?: string;
+}
+
+/** Compressed JPEG waiting to be uploaded. Deleted as soon as the server confirms it. */
+export interface JobPhotoUpload {
+  key: string;
+  photoId: string;
+  variant: JobPhotoVariant;
+  blob: Blob;
+  createdAt: number;
+}
+
 export const CATEGORIES = [
   "Furniture",
   "Appliances",

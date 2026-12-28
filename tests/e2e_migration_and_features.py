@@ -77,7 +77,7 @@ with sync_playwright() as pw:
     page.get_by_test_id("tab-list").wait_for()
     time.sleep(1.5)
     after = page.evaluate(DUMP)
-    check("db upgraded to v2", after["version"] == 2, str(after["version"]))
+    check("db upgraded (v2+)", after["version"] >= 2, str(after["version"]))
     check("jobs preserved", after["jobs"] == before["jobs"])
     check("rooms preserved", after["rooms"] == before["rooms"])
     check("photos preserved", [(p["id"], p["size"], p["thumb"]) for p in after["photos"]] == [(p["id"], p["size"], p["thumb"]) for p in before["photos"]])
@@ -247,7 +247,7 @@ with sync_playwright() as pw:
     page.get_by_test_id("tab-list").wait_for()
     time.sleep(1)
     st2 = page.evaluate(DUMP)
-    check("data survives reload", len(st2["items"]) == 6 and st2["version"] == 2)
+    check("data survives reload", len(st2["items"]) == 6 and st2["version"] >= 2)
     browser.close()
 
 fails = [r for r in results if not r[1]]

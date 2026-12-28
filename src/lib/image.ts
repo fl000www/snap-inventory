@@ -1,9 +1,9 @@
 const ANALYSIS_MAX = 1280;
 const THUMB_MAX = 320;
 
-type Drawable = ImageBitmap | HTMLImageElement | HTMLVideoElement | HTMLCanvasElement;
+export type Drawable = ImageBitmap | HTMLImageElement | HTMLVideoElement | HTMLCanvasElement;
 
-function sizeOf(src: Drawable) {
+export function sizeOf(src: Drawable) {
   if (src instanceof HTMLVideoElement) return { w: src.videoWidth, h: src.videoHeight };
   if (src instanceof HTMLImageElement) return { w: src.naturalWidth, h: src.naturalHeight };
   return { w: src.width, h: src.height };
@@ -20,7 +20,7 @@ function draw(src: Drawable, max: number) {
   return canvas;
 }
 
-function toBlob(canvas: HTMLCanvasElement, quality: number) {
+export function toBlob(canvas: HTMLCanvasElement, quality: number) {
   return new Promise<Blob>((resolve, reject) =>
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Could not encode image"))), "image/jpeg", quality),
   );
@@ -29,7 +29,7 @@ function toBlob(canvas: HTMLCanvasElement, quality: number) {
 const isHeic = (file: Blob) =>
   /image\/hei[cf]/i.test(file.type) || /\.hei[cf]$/i.test((file as File).name ?? "");
 
-async function decode(file: Blob): Promise<Drawable> {
+export async function decode(file: Blob): Promise<Drawable> {
   try {
     return await decodeAny(file);
   } catch (err) {

@@ -6,10 +6,12 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "check:ios": "node scripts/check-legacy-ios.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
+    "@vercel/blob": "^3.0.1",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
     "fflate": "^0.8.4",
@@ -31,9 +33,18 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "acorn": "^8.19.2",
+    "acorn-walk": "^8.3.5",
     "eslint": "^10",
     "eslint-config-next": "16.5.1",
     "tailwindcss": "4.3.3",
     "typescript": "^5"
-  }
+  },
+  "browserslist": [
+    "chrome 111",
+    "edge 111",
+    "firefox 111",
+    "safari 15",
+    "ios_saf 15"
+  ]
 }

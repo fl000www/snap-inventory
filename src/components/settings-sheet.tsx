@@ -19,6 +19,8 @@ import {
 import { deleteAllData, useStore } from "@/lib/store";
 import { clearAllPrices, priceClearStats, undoClearPrices } from "@/lib/rebuild";
 import { cn } from "@/lib/utils";
+import { InstallHint } from "./install-hint";
+import { JobPhotoSettings } from "./job-photo-settings";
 import { ConfirmDialog } from "./shared";
 
 interface ServerStatus {
@@ -105,7 +107,7 @@ function SettingsBody() {
     <div className="flex flex-col gap-6 px-5 pb-10">
       <SheetHeader className="px-0 pt-5">
         <SheetTitle className="text-2xl">Settings</SheetTitle>
-        <SheetDescription>Everything is stored on this device. No account needed.</SheetDescription>
+        <SheetDescription>Inventory data stays on this device. Job Photos upload to the job&apos;s photo storage. No account needed.</SheetDescription>
       </SheetHeader>
 
       <section className="grid gap-2">
@@ -216,11 +218,11 @@ function SettingsBody() {
         )}
       </section>
 
+      <JobPhotoSettings />
+
       <section className="grid gap-2">
         <Label className="text-base">Install on your phone</Label>
-        <p className="text-sm text-muted-foreground">
-          iPhone (Safari): tap Share, then “Add to Home Screen”. Android (Chrome): tap ⋮, then “Install app”.
-        </p>
+        <InstallHint />
       </section>
 
       <section className="grid gap-2">
